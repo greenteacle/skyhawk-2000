@@ -1,18 +1,21 @@
-FAST LOAD SETUP (docs folder)
+SKY HAWK 2000 — DEPLOYMENT
 
-1. Upload these two files into the repo folder docs/assets/ :
-   - style.css
-   - game.js
-   (download from the chat attachments / artifacts)
+The deployable GitHub Pages site is maintained in docs/.
 
-2. GitHub → Settings → Pages
-   - Source: Deploy from a branch
-   - Branch: main
-   - Folder: /docs   ← not root
-   - Save
+Required files:
+- docs/index.html
+- docs/assets/style.css
+- docs/assets/game.js
 
-3. Open https://greenteacle.github.io/skyhawk-2000/
+GitHub → Settings → Pages:
+- Source: Deploy from a branch
+- Branch: main
+- Folder: /docs
+- Save and wait for the deployment to complete
 
-Already on repo:
-- docs/index.html (thin shell + modulepreload)
-- docs/.nojekyll
+Play:
+https://greenteacle.github.io/skyhawk-2000/
+
+For local testing, serve docs/ over HTTP (for example: npx serve docs).
+Do not open index.html directly from the filesystem: ES modules and Web Workers
+require an HTTP origin.
