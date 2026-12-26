@@ -367,7 +367,7 @@ let terrainWorker = null, workerEnabled = true, genEpoch = 1;
 const inFlightKeys = new Set();
 
 function createTerrainWorker() {
-  if (typeof Worker === 'undefined' || typeof Blob === 'undefined') return null;
+  if (typeof Worker === 'undefined' || typeof Blob === 'undefined') { workerEnabled = false; return null; }
   const src = `
     let sp={ox1:0,oz1:0,ox2:0,oz2:0,ox3:0,oz3:0}, seed=1, cfg=null, apts=[];
     const clamp=(v,a,b)=>v<a?a:v>b?b:v;
