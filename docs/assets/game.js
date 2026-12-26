@@ -1292,7 +1292,7 @@ function updateAudio(dt) {
   audio.roarGain.gain.setTargetAtTime(ac.crashed ? 0 : (0.08 + ac.throttle * 0.28 + ab * 0.34) * sup, t, 0.06);
   const wl = clamp(ac.airspeed / 360, 0, 1);
   audio.windFilter.frequency.setTargetAtTime(360 + wl * 1400 - ac.airbrakeDeploy * 240, t, 0.06);
-  audio.windGain.gain.setTargetAtTime(ac.crashed ? 0 : (wl * 0.20 + ac.airbrakeDeploy * wl * 0.14 + (ac.stall ? 0.15 : 0)), t, 0.05);
+  audio.windGain.gain.setTargetAtTime(ac.crashed ? 0 : (wl * 0.20 + ac.airbrakeDeploy * wl * 0.14 + ac.buffet * 0.12), t, 0.05);
   audio.warnTimer -= dt;
   if (!ac.crashed && audio.warnTimer <= 0) {
     if (ac.stall && !ac.onGround) { playBeep(760, 0.08, 0.16, 'square'); audio.warnTimer = 0.24; }
@@ -1325,7 +1325,7 @@ const ac = {
   stall: false, lowAlt: false, overWater: false, onGround: false, prevOnGround: false, onRunway: false,
   crashed: false,
   alpha: 0, beta: 0, airspeed: 0, mach: 0, gForce: 1, vsiFpm: 0, agl: 0,
-  soundBroken: false, shake: 0, spawnMode: 'rwy', spawnGrace: 0, smokeTimer: 0,
+  soundBroken: false, shake: 0, buffet: 0, spawnMode: 'rwy', spawnGrace: 0, smokeTimer: 0,
 };
 const director = { heading: 0, pitch: 0 };
 const cameraLook = { yaw: 0, pitch: 0, targetYaw: 0, targetPitch: 0, pointers: new Map(), mouseLook: false, lastX: 0, lastY: 0 };
@@ -1461,7 +1461,7 @@ function toggleSpawnMode() { ac.spawnMode = ac.spawnMode === 'rwy' ? 'air' : 'rw
 
 function resetAircraft(minimalInit = false) {
   const apt = airports[0];
-  ac.crashed = false; ac.stall = false; ac.lowAlt = false; ac.shake = 0; ac.soundBroken = false;
+  ac.crashed = false; ac.stall = false; ac.lowAlt = false; ac.shake = 0; ac.buffet = 0; ac.soundBroken = false;
   ac.angVel.set(0, 0, 0); ac.quat.identity(); ac.prevQuat.identity(); ac.renderQuat.identity();
   ac.gForce = 1; ac.alpha = 0; ac.beta = 0; ac.airbrake = false; ac.airbrakeDeploy = 0; ac.brakeHold = false;
   ac.spawnGrace = 0.65;
@@ -1527,6 +1527,16 @@ addEventListener('keydown', e => {
   if (['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Space'].includes(e.code)) e.preventDefault();
 });
 addEventListener('keyup', e => { keys[e.code] = false; });
+window.addEventListener('blur', () => {
+  for (const code of Object.keys(keys)) keys[code] = false;
+  input.pitch = input.roll = input.yaw = 0;
+  stickL.active = false; stickL.x = stickL.y = 0;
+  touchState.yawL = touchState.yawR = false;
+  cameraLook.mouseLook = false; cameraLook.pointers.clear();
+  cameraLook.targetYaw = cameraLook.targetPitch = 0;
+  const knob = document.getElementById('knobL');
+  if (knob) knob.style.transform = 'translate3d(0,0,0)';
+});
 
 const bindTap = (id, fn) => {
   const el = document.getElementById(id);
@@ -1672,6 +1682,11 @@ function stepPhysics(dt) {
   const cl0 = 0.12 + ac.flapsDeploy * 0.58;
   const clSlope = 0.084 * pg;
   ac.stall = vMag > 18 && Math.abs(alphaDeg) > stallDeg;
+  // Buffet builds progressively near critical AoA and through the transonic band.
+  const aoaBuffet = smoothstep(stallDeg - 7, stallDeg + 2, Math.abs(alphaDeg));
+  const transonicBuffet = smoothstep(0.88, 0.99, mach) * (1 - smoothstep(1.08, 1.2, mach)) * 0.42;
+  const buffetTarget = vMag > 55 ? Math.max(aoaBuffet, transonicBuffet) : 0;
+  ac.buffet += (buffetTarget - ac.buffet) * (1 - Math.exp(-dt * 6));
 
   // Continuous lift curve: lift peaks at critical AoA, then decays smoothly.
   const absAlpha = Math.abs(alphaDeg), alphaSign = Math.sign(alphaDeg) || 1;
@@ -1865,6 +1880,7 @@ function stepPhysics(dt) {
   } else if (mach < 0.93) ac.soundBroken = false;
 
   if (ac.stall && !ac.onGround) ac.shake = Math.max(ac.shake, ac.easyMode ? 0.025 : 0.09);
+  if (ac.buffet > 0.08 && !ac.onGround) ac.shake = Math.max(ac.shake, ac.buffet * (ac.easyMode ? 0.035 : 0.055));
   if (mach > 0.94 && mach < 1.06) ac.shake = Math.max(ac.shake, 0.13);
   ac.shake *= Math.exp(-4.5 * dt);
 
@@ -1957,9 +1973,14 @@ function updateCamera(dt) {
   const posRate = 5.2 + manoeuvre * 2.0, lookRate = 7.8 + manoeuvre * 1.6;
   const posK = 1 - Math.exp(-posRate * dt), lookK = 1 - Math.exp(-lookRate * dt);
   camPos.lerp(_desPos, posK); camLook.lerp(_desLook, lookK);
-  if (ac.shake > 0.01) {
-    const s = ac.shake * 0.72;
-    camera.position.set(camPos.x + (Math.random()-0.5)*s, camPos.y + (Math.random()-0.5)*s, camPos.z + (Math.random()-0.5)*s);
+  const shake = ac.shake * 0.72 + ac.buffet * 0.018;
+  if (shake > 0.002) {
+    // Deterministic micro-vibration avoids random frame-to-frame camera jitter.
+    camera.position.set(
+      camPos.x + Math.sin(simTime * 43.0) * shake,
+      camPos.y + Math.sin(simTime * 57.0 + 1.7) * shake * 0.62,
+      camPos.z + Math.cos(simTime * 39.0 + 0.8) * shake * 0.72
+    );
   } else camera.position.copy(camPos);
   camera.lookAt(camLook);
   const targetFov = (portrait ? 72 : 66) + Math.min(16, ac.mach * 9.5);
@@ -2071,7 +2092,7 @@ function drawHUD(fpsVal, avgMsVal) {
   ctx.moveTo(cx + attR*0.16, cy); ctx.lineTo(cx + attR*0.55, cy);
   ctx.moveTo(cx, cy - attR*0.12); ctx.lineTo(cx, cy - attR*0.26); ctx.stroke();
 
-  const tags = [ac.easyMode ? 'EASY' : 'SIM', ac.gear ? 'GEAR' : '', ac.flapsIdx > 0 ? `F${ac.flapsIdx}` : '', ac.airbrake || ac.brakeHold ? 'BRK' : '', ac.throttle > 0.805 ? 'AB' : ''].filter(Boolean).join('·');
+  const tags = [ac.easyMode ? 'EASY' : 'SIM', ac.gear ? 'GEAR' : '', ac.flapsIdx > 0 ? `F${ac.flapsIdx}` : '', ac.airbrake || ac.brakeHold ? 'BRK' : '', ac.throttle > 0.805 ? 'AB' : '', ac.buffet > 0.42 ? 'BUFFET' : ''].filter(Boolean).join('·');
   ctx.fillStyle = 'rgba(0,20,10,0.58)'; ctx.fillRect(cx - 52, cy + attR + 3, 104, 13);
   ctx.font = `bold ${narrow ? 8.5 : 10}px monospace`; ctx.textAlign = 'center'; ctx.textBaseline = 'top';
   ctx.fillStyle = ac.throttle > 0.805 ? '#ffaa55' : (ac.easyMode ? '#7dff9c' : '#ffcf70');
@@ -2283,10 +2304,16 @@ function loop(now) {
     else { const p = sr.age / 0.9; sr.mesh.scale.setScalar(1 + p * 34); sr.mat.opacity = (1 - p) * (1 - p) * 0.65; }
   }
 
-  const emitVapor = !ac.crashed && !ac.onGround && (
-    (ac.gForce > 3.2 && ac.airspeed > 85) || (ac.alpha * 57.2958 > 11.5 && ac.airspeed > 65) || (ac.pos.y > 7000 && ac.airspeed > 140)
-  );
-  updateTrails(dt, emitVapor, ac.pos.y > 7000 ? 0.55 : clamp((ac.gForce - 2.5) / 4, 0.25, 0.65));
+  // Condensation is driven by manoeuvre pressure/AoA plus a cold, high-altitude
+  // contrail envelope. ISA temperature is used as a conservative humidity proxy.
+  const trailAtm = atmosphere(ac.pos.y);
+  const gCondensation = smoothstep(2.6, 5.8, ac.gForce) * smoothstep(65, 125, ac.airspeed);
+  const aoaCondensation = smoothstep(10, 19, Math.abs(ac.alpha * 57.2958)) * smoothstep(55, 105, ac.airspeed);
+  const coldAir = clamp((263 - trailAtm.T) / 24, 0, 1);
+  const contrail = smoothstep(7200, 10500, ac.pos.y) * coldAir * smoothstep(115, 190, ac.airspeed);
+  const trailStrength = Math.max(gCondensation * 0.68, aoaCondensation * 0.52, contrail * 0.58);
+  const emitVapor = !ac.crashed && !ac.onGround && trailStrength > 0.055;
+  updateTrails(dt, emitVapor, clamp(trailStrength, 0.08, 0.72));
   updateSmoke(dt);
 
   const hiAlt = smoothstep(3500, 12500, ac.pos.y);
