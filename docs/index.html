@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="theme-color" content="#0a1c2e">
+<meta name="description" content="Sky Hawk 2000 — Su-33 Flanker-D browser flight simulator">
+<title>Sky Hawk 2000 — Su-33 Flanker-D</title>
+<link rel="stylesheet" href="./assets/style.css">
+<link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
+<link rel="dns-prefetch" href="https://cdn.jsdelivr.net">
+<link rel="modulepreload" href="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.min.js" crossorigin>
+<link rel="modulepreload" href="./assets/game.js" crossorigin>
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.min.js"
+  }
+}
+</script>
+</head>
+<body>
+<div id="loader" role="status" aria-live="polite">
+  <div class="loadBrand">SKY HAWK 2000</div>
+  <div class="loadAircraft">SU-33 FLANKER-D · FLIGHT SYSTEMS</div>
+  <div class="loadStage" id="loadStage">Preparing flight systems...</div>
+  <div class="loadTrack"><div class="loadFill" id="loadFill"></div></div>
+  <div class="loadMeta"><span id="loadDetail">INITIALIZING</span><span class="loadPercent" id="loadPercent">0%</span></div>
+  <div class="loadHint">World terrain is generated around the aircraft. Distant scenery streams in after startup.</div>
+</div>
+<div id="gOverlay"></div>
+<canvas id="hud"></canvas>
+<div id="banner"></div>
+<div id="mainMenu" class="hidden">
+  <div class="menuTop">
+    <div class="menuBadge">FLANKER-D · SUPERSONIC SIM</div>
+    <div class="menuTitle">SKY HAWK 2000</div>
+    <div class="menuSub">SU-33 NAVAL FIGHTER</div>
+  </div>
+  <div class="menuBottom">
+    <div class="optRow">
+      <div class="optCard">
+        <div class="optLabel">START POSITION</div>
+        <div class="seg">
+          <button id="menuRwy" class="active">RUNWAY</button>
+          <button id="menuAir">AIR</button>
+        </div>
+      </div>
+      <div class="optCard">
+        <div class="optLabel">FLIGHT CONTROL</div>
+        <div class="seg">
+          <button id="menuEasy" class="active">EASY</button>
+          <button id="menuSim">SIM</button>
+        </div>
+      </div>
+    </div>
+    <button id="btnPlay">TERBANG</button>
+    <div class="menuFoot">
+      <button id="btnMenuMap">NEW MAP</button>
+      <span id="menuLoadStatus">Loading world...</span>
+    </div>
+  </div>
+</div>
+<div id="controls-hint">W/S/A/D Arahkan Target Hijau (EASY) · X Mode EASY/SIM · Q/E Yaw · Space/Shift Thr(80%+ AB) · G Gear · C Flaps · V/B Brake · R Reset · M Mute</div>
+<div id="topActions">
+  <button class="ibtn" id="btnMenu" title="Main Menu">MENU</button>
+  <button class="ibtn" id="btnReset" title="Reset (R)" aria-label="Reset">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/>
+    </svg>
+  </button>
+  <button class="ibtn" id="btnSpawn" title="Switch Runway / Air Spawn (T)">AIR</button>
+  <button class="ibtn active" id="btnSound" title="Toggle Sound (M)">SND</button>
+  <button class="ibtn wide" id="btnFps" title="Cycle FPS Cap (F)">FPS: AUTO</button>
+</div>
+<div id="desktopControls">
+  <button class="ibtn" id="dGear" title="Landing Gear (G)">GEAR</button>
+  <button class="ibtn" id="dFlap" title="Flaps (C)">FLAP 0</button>
+  <button class="ibtn" id="dBrake" title="Airbrake / Wheel Brake (V / B)">BRK</button>
+  <button class="ibtn active" id="dMode" title="Flight Mode (X)">EASY</button>
+</div>
+<div id="touch">
+  <div class="stick" id="stickL">
+    <div class="ctrl-label" id="stickLabel">ARAH TARGET</div>
+    <div class="stick-knob" id="knobL"></div>
+  </div>
+  <div id="centerCluster">
+    <div class="btnRow">
+      <button class="mbtn" id="mGear">GEAR</button>
+      <button class="mbtn" id="mFlap">FLAP</button>
+    </div>
+    <div class="btnRow">
+      <button class="mbtn warn" id="mBrake">BRK</button>
+      <button class="mbtn active" id="mMode">EASY</button>
+    </div>
+    <div class="btnRow">
+      <button class="mbtn yaw" id="mYawL" aria-label="Yaw Left">◀</button>
+      <button class="mbtn yaw" id="mYawR" aria-label="Yaw Right">▶</button>
+    </div>
+  </div>
+  <div id="thrWrap">
+    <div id="thrReadout">IDLE</div>
+    <div id="thrTrack">
+      <div id="thrAbZone"><span>AB</span></div>
+      <div id="thrTicks">
+        <i style="bottom:0%"></i>
+        <i style="bottom:25%"></i>
+        <i style="bottom:50%"></i>
+        <i style="bottom:80%;background:#ffb250;width:8px;left:-9px;"></i>
+        <i style="bottom:100%"></i>
+      </div>
+      <div id="thrFill"></div>
+      <div id="thrIdleLabel">IDLE</div>
+      <div id="thrKnob"></div>
+    </div>
+  </div>
+</div>
+<script type="module" src="./assets/game.js"></script>
+</body>
+</html>
