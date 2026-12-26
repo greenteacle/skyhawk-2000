@@ -122,7 +122,12 @@ const renderer = new THREE.WebGLRenderer({
   precision: 'mediump'
 });
 renderer.setClearColor(0x0a1c2e, 1);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.12;
 renderer.autoClear = true;
+renderer.shadowMap.enabled = !IS_TOUCH;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 // Cap DPR hard on mobile to protect fill-rate and memory
 const MAX_DPR = Math.min(window.devicePixelRatio || 1, IS_LOW_END ? 1.1 : (IS_TOUCH ? 1.25 : 2));
 const MIN_DPR = IS_LOW_END ? 0.55 : 0.65;
@@ -203,8 +208,16 @@ scene.fog = new THREE.Fog(fogColor, fogNear, fogFar);
 const camera = new THREE.PerspectiveCamera(68, window.innerWidth / window.innerHeight, 0.4, fogFar + 3000);
 
 const SUN_DIR = new THREE.Vector3(0.55, 0.72, -0.42).normalize();
-const sun = new THREE.DirectionalLight(0xfff6dc, 1.55);
+const sun = new THREE.DirectionalLight(0xfff6dc, 2.0);
 sun.position.copy(SUN_DIR).multiplyScalar(260);
+sun.castShadow = !IS_TOUCH;
+if (!IS_TOUCH) {
+  sun.shadow.mapSize.set(1024, 1024);
+  sun.shadow.camera.near = 10; sun.shadow.camera.far = 900;
+  sun.shadow.camera.left = -260; sun.shadow.camera.right = 260;
+  sun.shadow.camera.top = 260; sun.shadow.camera.bottom = -260;
+  sun.shadow.bias = -0.00018; sun.shadow.normalBias = 0.025;
+}
 scene.add(sun);
 scene.add(new THREE.HemisphereLight(0xb8dcf8, 0x3b4a38, 0.88));
 
@@ -574,11 +587,11 @@ function ensureTerrainWorker() {
 // ============================================================
 //  SHARED TERRAIN & AIRPORTS
 // ============================================================
-const terrainMat = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
-const treeGeo = new THREE.ConeGeometry(2.6, 10.5, 5); treeGeo.translate(0, 5.25, 0);
-const treeMat = new THREE.MeshLambertMaterial({ color: 0x266229, flatShading: true });
+const terrainMat = new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.96, metalness: 0.0 });
+const treeGeo = new THREE.ConeGeometry(2.6, 10.5, 6); treeGeo.translate(0, 5.25, 0);
+const treeMat = new THREE.MeshStandardMaterial({ color: 0x315f35, flatShading: true, roughness: 1.0 });
 const bldGeo = new THREE.BoxGeometry(1, 1, 1); bldGeo.translate(0, 0.5, 0);
-const bldMat = new THREE.MeshLambertMaterial({ color: 0x8d99ae, flatShading: true });
+const bldMat = new THREE.MeshStandardMaterial({ color: 0x929eae, flatShading: true, roughness: 0.88 });
 
 const sharedIndices = LOD_SEGS.map(segs => {
   const M = segs + 3, idx = [];
@@ -962,12 +975,12 @@ function extrudeFlat(shape, thickness, yOff) {
 
 const aircraftGroup = new THREE.Group();
 scene.add(aircraftGroup);
-const matHull  = new THREE.MeshLambertMaterial({ color: 0x6f94b0, flatShading: true });
-const matCamo  = new THREE.MeshLambertMaterial({ color: 0x3b607c, flatShading: true });
-const matTrim  = new THREE.MeshLambertMaterial({ color: 0xd9e3eb, flatShading: true });
-const matDark  = new THREE.MeshLambertMaterial({ color: 0x1e252f, flatShading: true });
-const matGlass = new THREE.MeshLambertMaterial({ color: 0x5cc4ec });
-const matTire  = new THREE.MeshLambertMaterial({ color: 0x16181c });
+const matHull  = new THREE.MeshStandardMaterial({ color: 0x829caf, metalness: 0.42, roughness: 0.48 });
+const matCamo  = new THREE.MeshStandardMaterial({ color: 0x405f78, metalness: 0.34, roughness: 0.56 });
+const matTrim  = new THREE.MeshStandardMaterial({ color: 0xd9e3eb, metalness: 0.52, roughness: 0.38 });
+const matDark  = new THREE.MeshStandardMaterial({ color: 0x202a35, metalness: 0.58, roughness: 0.5 });
+const matGlass = new THREE.MeshPhysicalMaterial({ color: 0x5bb8dc, metalness: 0.18, roughness: 0.12, transparent: true, opacity: 0.58, clearcoat: 1, clearcoatRoughness: 0.08, side: THREE.DoubleSide, depthWrite: false });
+const matTire  = new THREE.MeshStandardMaterial({ color: 0x16181c, roughness: 0.94 });
 
 {
   const spine = new THREE.BoxGeometry(1.15, 0.72, 7.6); spine.translate(0, 0.34, 1.0);
@@ -1028,12 +1041,24 @@ const matTire  = new THREE.MeshLambertMaterial({ color: 0x16181c });
 
   const cock = new THREE.Mesh(new THREE.SphereGeometry(0.54, 12, 8, 0, Math.PI * 2, 0, Math.PI / 2), matGlass);
   cock.position.set(0, 0.56, 3.65); cock.scale.set(0.92, 0.78, 2.75); aircraftGroup.add(cock);
+
+  const coaming = new THREE.Mesh(new THREE.TorusGeometry(0.48, 0.055, 6, 18, Math.PI), matDark);
+  coaming.rotation.x = Math.PI / 2; coaming.position.set(0, 0.69, 3.75); coaming.scale.set(1, 1, 2.7); aircraftGroup.add(coaming);
+  const navRed = new THREE.Mesh(new THREE.SphereGeometry(0.105, 8, 6), new THREE.MeshBasicMaterial({ color: 0xff3344 }));
+  const navGreen = new THREE.Mesh(new THREE.SphereGeometry(0.105, 8, 6), new THREE.MeshBasicMaterial({ color: 0x42ff9a }));
+  navRed.position.set(7.05, 0.14, -2.55); navGreen.position.set(-7.05, 0.14, -2.55);
+  aircraftGroup.add(navRed, navGreen);
+  const tailLight = new THREE.Mesh(new THREE.SphereGeometry(0.09, 8, 6), new THREE.MeshBasicMaterial({ color: 0xeaf7ff }));
+  tailLight.position.set(0, 0.2, -7.15); aircraftGroup.add(tailLight);
 }
 
 const airbrakePivot = new THREE.Group(); airbrakePivot.position.set(0, 0.77, 0.55);
 const abFlap = new THREE.Mesh(new THREE.BoxGeometry(1.08, 0.09, 2.05), matCamo); abFlap.position.set(0, 0, -1.02);
 airbrakePivot.add(abFlap); aircraftGroup.add(airbrakePivot);
 
+aircraftGroup.traverse(obj => {
+  if (obj.isMesh || obj.isInstancedMesh) { obj.castShadow = !IS_TOUCH; obj.receiveShadow = !IS_TOUCH; }
+});
 const gearGroup = new THREE.Group(); aircraftGroup.add(gearGroup);
 {
   const struts = [], wheels = [];
@@ -1293,7 +1318,7 @@ const ac = {
   angVel: new THREE.Vector3(),
   throttle: 0.0,
   mass: 5000, wingArea: 26, chord: 2.3,
-  maxDryThrust: 44000, maxABThrust: 82000,
+  maxDryThrust: 44000, maxABThrust: 82000, engineSpool: 0,
   gear: true, gearDeploy: 1, flapsIdx: 0, flapsDeploy: 0,
   airbrake: false, airbrakeDeploy: 0, brakeHold: false,
   easyMode: true,
@@ -1665,10 +1690,14 @@ function stepPhysics(dt) {
   const ge = agl < 16 ? 1 + (1 - agl / 16) * 0.28 : 1;
   const liftMag = qDyn * ac.wingArea * CL * ge, dragMag = qDyn * ac.wingArea * CD;
 
-  const dryFrac = Math.min(ac.throttle / 0.80, 1);
-  const abFrac = ac.throttle > 0.80 ? (ac.throttle - 0.80) / 0.20 : 0;
+  // Engine spool inertia: thrust follows throttle progressively, not instantly.
+  const spoolRate = ac.throttle > ac.engineSpool ? 1.35 : 2.15;
+  ac.engineSpool += (ac.throttle - ac.engineSpool) * (1 - Math.exp(-spoolRate * dt));
+  const dryFrac = Math.min(ac.engineSpool / 0.80, 1);
+  const abFrac = ac.engineSpool > 0.80 ? (ac.engineSpool - 0.80) / 0.20 : 0;
+  const ramRecovery = clamp(1 + 0.10 * mach - 0.025 * mach * mach, 0.72, 1.12);
   const thrustMag = (ac.maxDryThrust * dryFrac + (ac.maxABThrust - ac.maxDryThrust) * abFrac)
-    * Math.pow(atm.rho / RHO0, 0.72) * (1 + 0.16 * mach * mach);
+    * Math.pow(atm.rho / RHO0, 0.72) * ramRecovery;
 
   if (vMag > 0.01) _vDir.copy(_vRel).multiplyScalar(1 / vMag); else _vDir.copy(_fwd);
   _liftDir.copy(_up).sub(_tmp.copy(_vDir).multiplyScalar(_up.dot(_vDir)));
@@ -1785,6 +1814,9 @@ function stepPhysics(dt) {
   ac.angVel.y += ((-cmdYaw * auth * 0.0013 - ac.angVel.y * dampRef * 0.0075 * dampBoost + beta * auth * 0.0019 + adverseYaw * auth) / 210) * dt;
   ac.angVel.z += ((cmdRoll * auth * 0.0027 - ac.angVel.z * dampRef * 0.0052 * dampBoost + beta * auth * 0.0008 + stallWingDrop) / 92) * dt;
 
+  const stability = clamp(qDyn / 18000, 0, 1);
+  ac.angVel.x *= 1 - stability * 0.0008;
+  ac.angVel.z *= 1 - stability * 0.00055;
   ac.angVel.clampLength(0, 3.2);
   const wMag = ac.angVel.length();
   if (wMag > 1e-6) { _axis.copy(ac.angVel).divideScalar(wMag); _dq.setFromAxisAngle(_axis, wMag * dt); ac.quat.multiply(_dq).normalize(); }
@@ -2117,8 +2149,8 @@ function loop(now) {
   airbrakePivot.rotation.x = ac.airbrakeDeploy * 0.92;
 
   abUniforms.uTime.value = tNow;
-  abUniforms.uPower.value = ac.crashed ? 0 : clamp(ac.throttle * 1.15, 0, 1);
-  abUniforms.uAB.value = ac.throttle > 0.80 ? (ac.throttle - 0.80) / 0.20 : 0;
+  abUniforms.uPower.value = ac.crashed ? 0 : clamp(ac.engineSpool * 1.15, 0, 1);
+  abUniforms.uAB.value = ac.engineSpool > 0.80 ? (ac.engineSpool - 0.80) / 0.20 : 0;
   const abZ = 0.55 + ac.throttle * 0.72 + abUniforms.uAB.value * 1.45, abXY = 0.88 + abUniforms.uAB.value * 0.34;
   abPlumeL.scale.set(abXY, abXY, abZ); abPlumeR.scale.set(abXY, abXY, abZ);
   abPlumeL.visible = abPlumeR.visible = !ac.crashed && ac.throttle > 0.06;
