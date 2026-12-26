@@ -1514,6 +1514,7 @@ const keys = {}, input = { pitch: 0, roll: 0, yaw: 0 };
 const touchState = { yawL: false, yawR: false };
 addEventListener('keydown', e => {
   keys[e.code] = true;
+  if (e.repeat) return;
   if (gameState !== 'playing') { if (e.code === 'Enter' || e.code === 'Space') { e.preventDefault(); enterPlay(); } return; }
   if (e.code === 'KeyR') resetAircraft(false);
   if (e.code === 'KeyG') toggleGear();
@@ -1534,6 +1535,7 @@ window.addEventListener('blur', () => {
   touchState.yawL = touchState.yawR = false;
   cameraLook.mouseLook = false; cameraLook.pointers.clear();
   cameraLook.targetYaw = cameraLook.targetPitch = 0;
+  for (const id of ['mYawL', 'mYawR']) document.getElementById(id)?.classList.remove('active');
   const knob = document.getElementById('knobL');
   if (knob) knob.style.transform = 'translate3d(0,0,0)';
 });
@@ -1573,6 +1575,7 @@ const stickL = { x: 0, y: 0, active: false };
   el.addEventListener('pointermove', e => { if (e.pointerId !== pid) return; e.preventDefault(); update(e.clientX, e.clientY); });
   const end = e => { if (e.pointerId !== pid) return; pid = null; stickL.active = false; stickL.x = stickL.y = 0; knob.style.transform = 'translate3d(0,0,0)'; };
   el.addEventListener('pointerup', end); el.addEventListener('pointercancel', end);
+  window.addEventListener('blur', () => { pid = null; stickL.active = false; stickL.x = stickL.y = 0; knob.style.transform = 'translate3d(0,0,0)'; });
 }
 
 const thrTrack = document.getElementById('thrTrack'), thrFill = document.getElementById('thrFill');
@@ -1601,6 +1604,7 @@ function syncThrottleUI() {
   thrTrack.addEventListener('pointermove', e => { if (e.pointerId !== pid) return; e.preventDefault(); setFromY(e.clientY); });
   const end = e => { if (e.pointerId !== pid) return; pid = null; };
   thrTrack.addEventListener('pointerup', end); thrTrack.addEventListener('pointercancel', end);
+  window.addEventListener('blur', () => { pid = null; });
 }
 
 function readInput(dt) {
