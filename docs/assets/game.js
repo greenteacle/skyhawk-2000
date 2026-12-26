@@ -41,8 +41,11 @@ function finishStartup(streaming = false) {
 
 // Error guard so loader never freezes silently
 window.addEventListener('error', ev => {
-  if (loaderEl && loaderEl.style.display !== 'none') {
-    loaderEl.innerHTML = 'INIT ERROR<small>' + String(ev.message || ev.error) + '</small>';
+  if (loaderEl && !startupComplete) {
+    if (loadStageEl) loadStageEl.textContent = 'Initialization error';
+    if (loadDetailEl) loadDetailEl.textContent = 'ERROR';
+    const hint = loaderEl.querySelector('.loadHint');
+    if (hint) hint.textContent = String(ev.message || 'A startup resource failed to load.');
   }
 });
 
