@@ -1465,6 +1465,7 @@ function resetAircraft(minimalInit = false) {
   const apt = airports[0];
   ac.crashed = false; ac.stall = false; ac.lowAlt = false; ac.shake = 0; ac.buffet = 0; ac.soundBroken = false;
   ac.angVel.set(0, 0, 0); ac.quat.identity(); ac.prevQuat.identity(); ac.renderQuat.identity();
+  ac.elevator = 0; ac.aileron = 0; ac.rudder = 0; ac.engineSpool = 0;
   ac.gForce = 1; ac.alpha = 0; ac.beta = 0; ac.airbrake = false; ac.airbrakeDeploy = 0; ac.brakeHold = false;
   ac.spawnGrace = 0.65;
   bannerEl.className = ''; bannerTimer = 0;
@@ -1818,7 +1819,6 @@ function stepPhysics(dt) {
   ac.gForce = clamp((normalForce + totalGearNormal * _up.y) / (ac.mass * GRAV), -4.5, 11.5);
 
   let cmdPitch = input.pitch, cmdRoll = input.roll, cmdYaw = input.yaw;
-  const dampBoost = ac.easyMode ? 1.62 : 0.72;
   if (ac.easyMode) {
     // Instructor assist stabilizes the aircraft, but never substitutes heading
     // steering for roll or clamps pitch attitude. Full loops and axial rolls remain possible.
@@ -1838,7 +1838,6 @@ function stepPhysics(dt) {
   const machControl = mach < 0.82 ? 1 : mach < 1.15
     ? 1 - smoothstep(0.82, 1.15, mach) * 0.18
     : 0.82;
-  const auth = Math.min(qDyn, 58000) * ac.wingArea * ac.chord * machControl;
   // Instructor mode gently limits excessive angle of attack before the wing reaches stall.
   // The simulator mode keeps the pilot fully responsible for AoA management.
   if (ac.easyMode && !ac.onGround) {
