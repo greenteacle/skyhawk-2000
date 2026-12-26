@@ -16,7 +16,7 @@ docs/
     game.js           # simulator and terrain generation
 ```
 
-The published page uses the `/docs` folder on `main`. Keep the JavaScript at
+The published page uses the `/docs` folder on `main`. The root `index.html` is a small redirect to that canonical app, preventing the old duplicated simulator from being served accidentally. Keep the JavaScript at
 `docs/assets/game.js`; the page preloads and imports that exact path.
 
 Three.js is loaded as a pinned ES module from jsDelivr. A network connection is
