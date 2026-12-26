@@ -1,3 +1,18 @@
-1. Upload index.html to repo root (Add file → Upload files).
-2. Settings → Pages → Deploy from branch main / root.
+FAST LOAD SETUP (docs folder)
+
+1. Upload these two files into the repo folder docs/assets/ :
+   - style.css
+   - game.js
+   (download from the chat attachments / artifacts)
+
+2. GitHub → Settings → Pages
+   - Source: Deploy from a branch
+   - Branch: main
+   - Folder: /docs   ← not root
+   - Save
+
 3. Open https://greenteacle.github.io/skyhawk-2000/
+
+Already on repo:
+- docs/index.html (thin shell + modulepreload)
+- docs/.nojekyll
