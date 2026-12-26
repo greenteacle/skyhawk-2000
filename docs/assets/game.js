@@ -1328,6 +1328,8 @@ const ac = {
   soundBroken: false, shake: 0, spawnMode: 'rwy', spawnGrace: 0, smokeTimer: 0,
 };
 const director = { heading: 0, pitch: 0 };
+const cameraLook = { yaw: 0, pitch: 0, targetYaw: 0, targetPitch: 0, pointers: new Map(), mouseLook: false, lastX: 0, lastY: 0 };
+const _camFrame = new THREE.Quaternion(), _camOffset = new THREE.Quaternion(), _camEuler = new THREE.Euler(0, 0, 0, 'YXZ');
 
 function syncDirectorToAircraft() {
   const f = _tmp.set(0, 0, 1).applyQuaternion(ac.quat);
@@ -1787,27 +1789,29 @@ function stepPhysics(dt) {
 
   let cmdPitch = input.pitch, cmdRoll = input.roll, cmdYaw = input.yaw, dampBoost = 0.72;
   if (ac.easyMode) {
-    dampBoost = 2.05;
+    dampBoost = 1.62;
     if (ac.onGround) {
       syncDirectorToAircraft();
       if (input.pitch < 0) cmdPitch = input.pitch * 0.5;
       cmdRoll = 0;
     } else {
-      const turnRate = ac.gear && agl < 120 ? 0.48 : 0.88;
+      const speedFactor = clamp((airspeed - 65) / 115, 0.42, 1.12);
+      const turnRate = (ac.gear && agl < 120 ? 0.62 : 1.12) * speedFactor;
       director.heading = wrapAngle(director.heading + input.roll * turnRate * dt);
-      director.pitch = clamp(director.pitch + input.pitch * 0.62 * dt, -0.58, 0.58);
+      director.pitch = clamp(director.pitch + input.pitch * 0.78 * dt, -0.66, 0.66);
       if (Math.abs(input.pitch) < 0.03 && Math.abs(director.pitch) < 0.07) director.pitch *= Math.exp(-3.5 * dt);
       const cp = Math.cos(director.pitch);
       _tgtDir.set(-Math.sin(director.heading) * cp, Math.sin(director.pitch), Math.cos(director.heading) * cp).normalize();
       _tBody.copy(_tgtDir).applyQuaternion(_invQ);
       const curHdg = Math.atan2(-_fwd.x, _fwd.z), hdgErr = wrapAngle(director.heading - curHdg);
-      const curBank = Math.atan2(_left.y, _up.y), maxBank = (ac.gear && agl < 110) ? 0.42 : 1.12;
-      const desBank = clamp(hdgErr * 1.85, -maxBank, maxBank);
+      const curBank = Math.atan2(_left.y, _up.y), maxBank = (ac.gear && agl < 110) ? 0.48 : 1.22;
+      const desBank = clamp(hdgErr * 2.25, -maxBank, maxBank);
       const errPitch = Math.atan2(_tBody.y, Math.max(_tBody.z, 0.15));
       const errYaw   = Math.atan2(-_tBody.x, Math.max(_tBody.z, 0.15));
-      cmdRoll  = clamp((desBank - curBank) * 1.9, -0.82, 0.82);
-      cmdPitch = clamp(errPitch * 2.8, -0.78, 0.78) * clamp(1 - Math.max(0, Math.abs(ac.gForce) - 5.5) * 0.22, 0.35, 1);
-      cmdYaw   = clamp(input.yaw + errYaw * 1.15, -1, 1);
+      cmdRoll  = clamp((desBank - curBank) * 2.65 - ac.angVel.z * 0.95, -1, 1);
+      cmdPitch = clamp(errPitch * 3.25 + ac.angVel.x * 0.82, -0.92, 0.92)
+        * clamp(1 - Math.max(0, Math.abs(ac.gForce) - 6.2) * 0.16, 0.38, 1);
+      cmdYaw   = clamp(input.yaw + errYaw * 1.35 - beta * 0.45, -1, 1);
     }
   }
 
@@ -1817,16 +1821,16 @@ function stepPhysics(dt) {
   // The simulator mode keeps the pilot fully responsible for AoA management.
   if (ac.easyMode && !ac.onGround) {
     const aoaAbs = Math.abs(alphaDeg);
-    const protect = smoothstep(14, 25, aoaAbs);
-    if (alphaDeg > 0) cmdPitch = Math.min(cmdPitch, 0.18 - protect * 0.58);
-    else if (alphaDeg < 0) cmdPitch = Math.max(cmdPitch, -0.18 + protect * 0.58);
-    cmdRoll *= 1 - protect * 0.28;
+    const protect = smoothstep(18, 29, aoaAbs);
+    if (alphaDeg > 0) cmdPitch = Math.min(cmdPitch, 0.26 - protect * 0.68);
+    else if (alphaDeg < 0) cmdPitch = Math.max(cmdPitch, -0.26 + protect * 0.68);
+    cmdRoll *= 1 - protect * 0.16;
   }
 
   const stallNoseDown = ac.stall ? Math.sign(alpha) * auth * (ac.easyMode ? 0.00065 : 0.0011) : 0;
   const stallWingDrop = (ac.stall && !ac.easyMode) ? Math.sin(simTime * 2.2) * auth * 0.00055 : 0;
-  const pitchAuthority = ac.easyMode ? 0.00175 : 0.0020;
-  const rollAuthority = ac.easyMode ? 0.0020 : 0.00235;
+  const pitchAuthority = ac.easyMode ? 0.0019 : 0.0020;
+  const rollAuthority = ac.easyMode ? 0.00225 : 0.00235;
   const yawAuthority = ac.easyMode ? 0.0010 : 0.00115;
 
   ac.angVel.x += ((-cmdPitch * auth * pitchAuthority - ac.angVel.x * dampRef * 0.0090 * dampBoost + alpha * auth * 0.0011 + stallNoseDown) / 155) * dt;
@@ -1872,6 +1876,46 @@ function triggerCrash(title, sub) {
 // ============================================================
 const _cfwd = new THREE.Vector3(), _cup = new THREE.Vector3(), _desPos = new THREE.Vector3(), _desLook = new THREE.Vector3();
 let menuOrbit = 0.55;
+// Independent free-look: hold right mouse, or drag with two fingers on open screen space.
+function isCameraControlTarget(target) {
+  return !!(target && target.closest && target.closest('#touch, #topActions, #desktopControls, #mainMenu, button, input, select'));
+}
+document.addEventListener('contextmenu', e => { if (cameraLook.mouseLook) e.preventDefault(); });
+document.addEventListener('pointerdown', e => {
+  if (gameState !== 'playing' || isCameraControlTarget(e.target)) return;
+  if (e.pointerType === 'mouse' && e.button === 2) {
+    cameraLook.mouseLook = true; cameraLook.lastX = e.clientX; cameraLook.lastY = e.clientY; e.preventDefault();
+  } else if (e.pointerType === 'touch') cameraLook.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+});
+document.addEventListener('pointermove', e => {
+  if (cameraLook.mouseLook && e.pointerType === 'mouse') {
+    const dx = e.clientX - cameraLook.lastX, dy = e.clientY - cameraLook.lastY;
+    cameraLook.lastX = e.clientX; cameraLook.lastY = e.clientY;
+    cameraLook.targetYaw = clamp(cameraLook.targetYaw - dx * 0.0045, -Math.PI, Math.PI);
+    cameraLook.targetPitch = clamp(cameraLook.targetPitch - dy * 0.0035, -0.62, 0.62);
+    e.preventDefault();
+  } else if (e.pointerType === 'touch' && cameraLook.pointers.has(e.pointerId)) {
+    const prev = cameraLook.pointers.get(e.pointerId);
+    cameraLook.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (cameraLook.pointers.size >= 2) {
+      cameraLook.targetYaw = clamp(cameraLook.targetYaw - (e.clientX - prev.x) * 0.004, -Math.PI, Math.PI);
+      cameraLook.targetPitch = clamp(cameraLook.targetPitch - (e.clientY - prev.y) * 0.0032, -0.62, 0.62);
+      e.preventDefault();
+    }
+  }
+}, { passive: false });
+function releaseCameraLook(e) {
+  if (e.pointerType === 'mouse' && e.button === 2) {
+    cameraLook.mouseLook = false; cameraLook.targetYaw = 0; cameraLook.targetPitch = 0;
+  }
+  if (e.pointerType === 'touch') {
+    cameraLook.pointers.delete(e.pointerId);
+    if (cameraLook.pointers.size < 2) { cameraLook.targetYaw = 0; cameraLook.targetPitch = 0; }
+  }
+}
+document.addEventListener('pointerup', releaseCameraLook);
+document.addEventListener('pointercancel', releaseCameraLook);
+
 function updateMenuCamera(dt) {
   menuOrbit += dt * 0.22;
   const r = window.innerWidth < window.innerHeight ? 24 : 19;
@@ -1884,21 +1928,27 @@ function updateMenuCamera(dt) {
 }
 
 function updateCamera(dt) {
-  _cfwd.set(0, 0, 1).applyQuaternion(ac.renderQuat);
-  _cup.set(0, 1, 0).applyQuaternion(ac.renderQuat);
   const portrait = window.innerWidth < window.innerHeight;
-  const dist = (portrait ? 48 : 32) + Math.min(8, ac.mach * 4.2);
-  const height = portrait ? 10.6 : 8.2, lookAhead = portrait ? 24 : 20;
+  cameraLook.yaw += (cameraLook.targetYaw - cameraLook.yaw) * (1 - Math.exp(-8.5 * dt));
+  cameraLook.pitch += (cameraLook.targetPitch - cameraLook.pitch) * (1 - Math.exp(-8.5 * dt));
+  _camEuler.set(cameraLook.pitch, cameraLook.yaw, 0, 'YXZ');
+  _camOffset.setFromEuler(_camEuler);
+  _camFrame.copy(ac.renderQuat).multiply(_camOffset);
+  _cfwd.set(0, 0, 1).applyQuaternion(_camFrame);
+  _cup.set(0, 1, 0).applyQuaternion(_camFrame);
+  const dist = (portrait ? 44 : 31) + Math.min(7, ac.mach * 3.6);
+  const height = portrait ? 9.8 : 7.8, lookAhead = portrait ? 27 : 25;
   _desPos.copy(ac.renderPos).addScaledVector(_cfwd, -dist).addScaledVector(_cup, height);
   _desLook.copy(ac.renderPos).addScaledVector(_cfwd, lookAhead);
-  const k = 1 - Math.exp(-7.5 * dt); camPos.lerp(_desPos, k); camLook.lerp(_desLook, k);
+  const posK = 1 - Math.exp(-5.2 * dt), lookK = 1 - Math.exp(-7.8 * dt);
+  camPos.lerp(_desPos, posK); camLook.lerp(_desLook, lookK);
   if (ac.shake > 0.01) {
-    const s = ac.shake * 1.1;
+    const s = ac.shake * 0.72;
     camera.position.set(camPos.x + (Math.random()-0.5)*s, camPos.y + (Math.random()-0.5)*s, camPos.z + (Math.random()-0.5)*s);
   } else camera.position.copy(camPos);
   camera.lookAt(camLook);
-  const targetFov = (portrait ? 74 : 68) + Math.min(18, ac.mach * 12);
-  if (Math.abs(camera.fov - targetFov) > 0.1) { camera.fov += (targetFov - camera.fov) * Math.min(1, dt * 4); camera.updateProjectionMatrix(); }
+  const targetFov = (portrait ? 72 : 66) + Math.min(16, ac.mach * 9.5);
+  if (Math.abs(camera.fov - targetFov) > 0.1) { camera.fov += (targetFov - camera.fov) * (1 - Math.exp(-3.2 * dt)); camera.updateProjectionMatrix(); }
   skyDome.position.copy(camera.position);
 }
 
