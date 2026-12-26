@@ -548,14 +548,18 @@ function createTerrainWorker() {
       releaseWorkerUrl();
       onWorkerChunk(e.data);
     };
-    w.onerror = () => {
+    const disableWorker = (reason) => {
       releaseWorkerUrl();
+      console.error('[Sky Hawk terrain worker]', reason || 'Worker failed; switching to main-thread terrain generation.');
+      try { w.terminate(); } catch (_) {}
+      if (terrainWorker === w) terrainWorker = null;
       workerEnabled = false;
-      terrainWorker = null;
       inFlightKeys.clear();
       lastCenterCX = 999999;
       lastCenterCZ = 999999;
     };
+    w.onerror = event => disableWorker(event && (event.message || event.type));
+    w.onmessageerror = () => disableWorker('Worker message could not be decoded.');
     workerEnabled = true;
     return w;
   } catch (_) { workerEnabled = false; return null; }
@@ -628,7 +632,7 @@ const papiSets = [];
 function rebuildAirportVisuals() {
   for (const ps of papiSets) for (const m of ps.mats) m.dispose();
   papiSets.length = 0;
-  while (airportGroup.children.length > 0) airportGroup.remove(airportGroup.children.pop());
+  while (airportGroup.children.length > 0) airportGroup.remove(airportGroup.children[0]);
 
   const dm = new THREE.Object3D();
   for (const a of airports) {
@@ -683,7 +687,6 @@ let cloudMesh; const cloudData = [];
 let sceneryReady = false;
 function buildOceanAndClouds() {
 if (sceneryReady) return;
-sceneryReady = true;
 {
   const c = document.createElement('canvas'); c.width = c.height = 128;
   const g = c.getContext('2d'); g.fillStyle = '#1b6ca0'; g.fillRect(0, 0, 128, 128);
@@ -765,6 +768,7 @@ const CLOUD_RANGE = CHUNK_SIZE * Math.max(1.2, VIEW_RADIUS - 0.25);
   cloudMesh.instanceMatrix.needsUpdate = true; scene.add(cloudMesh);
 }
 } // end buildOceanAndClouds
+sceneryReady = Boolean(oceanMesh && cloudMesh);
 
 function updateClouds(acX, acZ, dt, windX, windZ) {
   if (!cloudMesh || !sceneryReady) return;
@@ -2208,15 +2212,22 @@ async function startSimulation() {
     defer(() => {
       try {
         rebuildAirportVisuals();
-        menuLoadEl.textContent = 'AIRFIELD…';
-      } catch (_) {}
+        menuLoadEl.textContent = 'AIRFIELD READY';
+      } catch (error) {
+        console.error('[Sky Hawk airport scene]', error);
+        menuLoadEl.textContent = 'AIRFIELD ERROR · SEE CONSOLE';
+      }
     });
 
     defer(() => {
       try {
         buildOceanAndClouds();
-        menuLoadEl.textContent = 'SCENERY…';
-      } catch (_) {}
+        if (!sceneryReady) throw new Error('Ocean/cloud scene did not finish building.');
+        menuLoadEl.textContent = 'SCENERY READY';
+      } catch (error) {
+        console.error('[Sky Hawk scenery]', error);
+        menuLoadEl.textContent = 'SCENERY ERROR · SEE CONSOLE';
+      }
     });
 
     // Kick terrain after a couple frames so UI stays responsive
@@ -2225,12 +2236,33 @@ async function startSimulation() {
         ensureTerrainWorker();
         rebuildChunkQueue(ac.pos.x, ac.pos.z);
         // One coarse-ish chunk only on the main thread if worker not ready yet
-        processChunkQueue(1);
+        processChunkQueue(IS_LOW_END ? 1 : 3);
         processChunkQueue(0);
         menuLoadEl.textContent = pendingQueue.length || inFlightKeys.size
           ? `STREAMING · ${totalLoadedChunks} CHUNKS`
           : `READY · #${worldSeed}`;
-      } catch (_) {}
+
+        // A worker can fail without delivering a usable chunk on some mobile
+        // browsers. Do not leave the world empty indefinitely: fall back to
+        // the bounded main-thread generator and let the render loop stream it.
+        const bootWorker = terrainWorker;
+        if (bootWorker) window.setTimeout(() => {
+          if (terrainWorker !== bootWorker || !workerEnabled) return;
+          if (inFlightKeys.size > 0 && totalLoadedChunks < (IS_LOW_END ? 1 : 2)) {
+            console.warn('[Sky Hawk terrain] Worker stalled during startup; using main-thread generation.');
+            try { bootWorker.terminate(); } catch (_) {}
+            terrainWorker = null;
+            workerEnabled = false;
+            inFlightKeys.clear();
+            lastCenterCX = 999999;
+            lastCenterCZ = 999999;
+            rebuildChunkQueue(ac.pos.x, ac.pos.z);
+          }
+        }, 2200);
+      } catch (error) {
+        console.error('[Sky Hawk terrain startup]', error);
+        menuLoadEl.textContent = 'TERRAIN ERROR · SEE CONSOLE';
+      }
     }, IS_LOW_END ? 120 : 40);
 
   } catch (err) {
