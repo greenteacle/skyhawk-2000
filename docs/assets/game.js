@@ -2127,14 +2127,44 @@ function drawHUD(fpsVal, avgMsVal) {
     }
   }
 
-  if (ac.gear && !ac.onGround && alt < 3000 && ac.airspeed > 25) {
-    const aoaDeg = ac.alpha * 57.2957795, bx = HUD_W * 0.5 + (narrow ? 60 : 120), by = HUD_H * 0.5;
-    ctx.strokeStyle = 'rgba(0,255,100,0.45)'; ctx.lineWidth = 1.5;
-    ctx.beginPath(); ctx.moveTo(bx, by - 36); ctx.lineTo(bx, by + 36); ctx.stroke();
-    const ay = by - clamp(aoaDeg - 7, -10, 10) * 3.2;
-    ctx.fillStyle = aoaDeg > 13 ? '#ff4444' : aoaDeg > 4 && aoaDeg < 11 ? '#44ff77' : '#ffbb33';
-    ctx.fillRect(bx - 6, ay - 2, 12, 4);
-    ctx.font = 'bold 9px monospace'; ctx.textAlign = 'left'; ctx.fillText(`AoA ${aoaDeg.toFixed(0)}°`, bx + 8, by - 4);
+  // Persistent AoA and G-load instruments: useful in every phase of flight,
+  // not only during approach with the landing gear extended.
+  if (!ac.onGround && ac.airspeed > 25) {
+    const aoaDeg = ac.alpha * 57.2957795;
+    const ix = HUD_W - (narrow ? 26 : 42), iy = HUD_H * 0.47;
+    const scaleH = narrow ? 66 : 82, half = scaleH * 0.5;
+    const aoaColor = Math.abs(aoaDeg) >= 18 ? '#ff5148'
+      : Math.abs(aoaDeg) >= 13 ? '#ffb347' : '#78ff9d';
+    ctx.save();
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.font = `bold ${narrow ? 8 : 9}px monospace`;
+    ctx.fillStyle = 'rgba(0,16,10,0.68)';
+    ctx.fillRect(ix - (narrow ? 20 : 25), iy - half - 17, narrow ? 40 : 50, scaleH + 42);
+    ctx.strokeStyle = 'rgba(120,255,160,0.48)'; ctx.lineWidth = 1;
+    ctx.strokeRect(ix - (narrow ? 20 : 25) + 0.5, iy - half - 16.5, narrow ? 39 : 49, scaleH + 41);
+    ctx.fillStyle = '#baffc8'; ctx.fillText('AoA', ix, iy - half - 9);
+    ctx.strokeStyle = 'rgba(190,230,210,0.55)';
+    ctx.beginPath(); ctx.moveTo(ix, iy - half); ctx.lineTo(ix, iy + half); ctx.stroke();
+    for (const mark of [-20, -10, 0, 10, 20]) {
+      const my = iy - (mark / 24) * half;
+      ctx.beginPath(); ctx.moveTo(ix - 4, my); ctx.lineTo(ix + 4, my); ctx.stroke();
+    }
+    const markerY = iy - clamp(aoaDeg, -24, 24) / 24 * half;
+    ctx.fillStyle = aoaColor;
+    ctx.beginPath(); ctx.moveTo(ix - 8, markerY); ctx.lineTo(ix - 2, markerY - 4); ctx.lineTo(ix - 2, markerY + 4); ctx.closePath(); ctx.fill();
+    ctx.textAlign = 'center'; ctx.fillStyle = aoaColor;
+    ctx.fillText(`${aoaDeg.toFixed(0)}°`, ix, iy + half + 10);
+
+    const gTop = iy + half + 22, gHeight = narrow ? 5 : 6, gWidth = narrow ? 34 : 42;
+    const gX = ix - gWidth * 0.5, gY = gTop + 5;
+    const gNorm = clamp((ac.gForce + 2) / 11, 0, 1);
+    ctx.fillStyle = 'rgba(0,0,0,0.65)'; ctx.fillRect(gX, gY, gWidth, gHeight);
+    ctx.fillStyle = ac.gForce >= 7.2 ? '#ff5148' : ac.gForce >= 5.5 ? '#ffb347' : '#78ff9d';
+    ctx.fillRect(gX, gY, gWidth * gNorm, gHeight);
+    ctx.strokeStyle = 'rgba(120,255,160,0.55)'; ctx.strokeRect(gX + 0.5, gY + 0.5, gWidth - 1, gHeight - 1);
+    ctx.fillStyle = ac.gForce >= 7.2 ? '#ff7168' : '#baffc8';
+    ctx.fillText(`G ${ac.gForce.toFixed(1)}`, ix, gY + 15);
+    ctx.restore();
   }
 
   if (!ac.crashed && (ac.stall || (ac.lowAlt && !ac.onGround && ac.vsiFpm < -650))) {
