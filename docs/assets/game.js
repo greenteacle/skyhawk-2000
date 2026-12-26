@@ -1329,6 +1329,12 @@ const ac = {
   alpha: 0, beta: 0, airspeed: 0, mach: 0, gForce: 1, vsiFpm: 0, agl: 0,
   soundBroken: false, shake: 0, buffet: 0, spawnMode: 'rwy', spawnGrace: 0, smokeTimer: 0,
 };
+const AIRFRAME_GEOMETRY = Object.freeze({ span: 14.7, length: 21.9, height: 5.9 });
+const AIRFRAME_INERTIA = Object.freeze({
+  pitch: ac.mass * (AIRFRAME_GEOMETRY.length ** 2 + AIRFRAME_GEOMETRY.height ** 2) / 12,
+  yaw: ac.mass * (AIRFRAME_GEOMETRY.length ** 2 + AIRFRAME_GEOMETRY.span ** 2) / 12,
+  roll: ac.mass * (AIRFRAME_GEOMETRY.span ** 2 + AIRFRAME_GEOMETRY.height ** 2) / 12
+});
 const director = { heading: 0, pitch: 0 };
 const cameraLook = { yaw: 0, pitch: 0, targetYaw: 0, targetPitch: 0, pointers: new Map(), mouseLook: false, lastX: 0, lastY: 0 };
 const _camFrame = new THREE.Quaternion(), _camOffset = new THREE.Quaternion(), _camEuler = new THREE.Euler(0, 0, 0, 'YXZ');
@@ -1769,8 +1775,8 @@ function stepPhysics(dt) {
         _force.addScaledVector(_gNorm, fn); totalGearNormal += fn;
         _fLocal.copy(_gNorm).applyQuaternion(_invQ).multiplyScalar(fn);
         _torque.crossVectors(_wLocal, _fLocal);
-        ac.angVel.x += (_torque.x / (ac.mass * 22)) * dt;
-        ac.angVel.z += (_torque.z / (ac.mass * 18)) * dt;
+        ac.angVel.x += (_torque.x / AIRFRAME_INERTIA.pitch) * dt;
+        ac.angVel.z += (_torque.z / AIRFRAME_INERTIA.roll) * dt;
       }
     }
   }
@@ -1852,17 +1858,17 @@ function stepPhysics(dt) {
   // applied as instantaneous body torques.
   const surfaceRate = ac.easyMode ? 4.8 : 3.8;
   const surfaceBlend = 1 - Math.exp(-surfaceRate * dt);
-  const controlEffectiveness = 1 - smoothstep(stallDeg - 1, stallDeg + 15, Math.abs(alphaDeg)) * 0.62;
+  const controlEffectiveness = machControl * (1 - smoothstep(stallDeg - 1, stallDeg + 15, Math.abs(alphaDeg)) * 0.62);
   ac.elevator += (cmdPitch * 0.40 - ac.elevator) * surfaceBlend;
   ac.aileron += (cmdRoll * 0.34 - ac.aileron) * surfaceBlend;
   ac.rudder += (cmdYaw * 0.32 - ac.rudder) * surfaceBlend;
 
   // Approximate rigid-body inertias from public Su-33 dimensions. This is a
   // game-level mass distribution estimate, not a claim of exact aircraft data.
-  const span = 14.7, length = 21.9, height = 5.9;
-  const inertiaPitch = ac.mass * (length * length + height * height) / 12;
-  const inertiaYaw = ac.mass * (length * length + span * span) / 12;
-  const inertiaRoll = ac.mass * (span * span + height * height) / 12;
+  const inertiaPitch = AIRFRAME_INERTIA.pitch;
+  const inertiaYaw = AIRFRAME_INERTIA.yaw;
+  const inertiaRoll = AIRFRAME_INERTIA.roll;
+  const span = AIRFRAME_GEOMETRY.span;
 
   const speedForRates = Math.max(airspeed, 35);
   const pitchRateHat = ac.angVel.x * ac.chord / (2 * speedForRates);
