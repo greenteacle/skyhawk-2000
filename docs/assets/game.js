@@ -1441,7 +1441,7 @@ function syncUIButtons() {
   dMode.textContent = ac.easyMode ? 'EASY' : 'SIM'; mMode.textContent = ac.easyMode ? 'EASY' : 'SIM';
   dMode.classList.toggle('active', ac.easyMode); dMode.classList.toggle('sim', !ac.easyMode);
   mMode.classList.toggle('active', ac.easyMode); mMode.classList.toggle('sim', !ac.easyMode);
-  document.getElementById('stickLabel').textContent = ac.easyMode ? 'ARAH TARGET' : 'PITCH / ROLL';
+  document.getElementById('stickLabel').textContent = ac.easyMode ? 'PITCH / ROLL · ASSIST' : 'PITCH / ROLL';
   document.getElementById('btnSpawn').textContent = ac.spawnMode === 'rwy' ? 'AIR' : 'RWY';
   document.getElementById('btnSound').classList.toggle('active', audio.enabled);
   syncThrottleUI(); syncMenuButtons();
@@ -1453,7 +1453,7 @@ function toggleAirbrake() { ac.airbrake = !ac.airbrake; playBeep(420, 0.06, 0.08
 function toggleMode() {
   ac.easyMode = !ac.easyMode; if (ac.easyMode) syncDirectorToAircraft();
   playBeep(ac.easyMode ? 880 : 400, 0.08, 0.1);
-  showBanner(ac.easyMode ? 'MODE: EASY (IKUTI HIJAU TENGAH)' : 'MODE: SIM (MANUAL)', ac.easyMode ? 'Arahkan joystick → Su-33 mengikuti target hijau' : 'Kontrol pitch/roll manual penuh', ac.easyMode ? 'good' : '', 2.2);
+  showBanner(ac.easyMode ? 'MODE: EASY · INSTRUCTOR ASSIST' : 'MODE: SIM · MANUAL', ac.easyMode ? 'Stability assist aktif · looping dan aileron roll tetap tersedia' : 'Kontrol pitch/roll manual penuh', ac.easyMode ? 'good' : '', 2.2);
   syncUIButtons(); markHudDirty();
 }
 function toggleSound() { audio.enabled = !audio.enabled; initAudio(); syncUIButtons(); }
@@ -1670,7 +1670,8 @@ function stepPhysics(dt) {
   ac.airspeed = vMag;
   const mach = vMag / atm.a; ac.mach = mach;
 
-  const alpha = vMag > 2 ? Math.atan2(-_vBody.y, Math.max(Math.abs(_vBody.z), 0.8)) : 0;
+  // Preserve signed forward flow: using abs(vBody.z) breaks AoA in inverted flight.
+  const alpha = vMag > 2 ? Math.atan2(-_vBody.y, Math.abs(_vBody.z) < 0.8 ? Math.sign(_vBody.z || 1) * 0.8 : _vBody.z) : 0;
   const beta  = vMag > 2 ? Math.asin(clamp(_vBody.x / airspeed, -1, 1)) : 0;
   ac.alpha = alpha; ac.beta = beta;
   const qDyn = 0.5 * atm.rho * airspeed * airspeed;
@@ -1812,33 +1813,20 @@ function stepPhysics(dt) {
   ac.vsiFpm = ac.vel.y * 196.8504;
   ac.gForce = clamp((normalForce + totalGearNormal * _up.y) / (ac.mass * GRAV), -4.5, 11.5);
 
-  let cmdPitch = input.pitch, cmdRoll = input.roll, cmdYaw = input.yaw, dampBoost = 0.72;
+  let cmdPitch = input.pitch, cmdRoll = input.roll, cmdYaw = input.yaw;
+  const dampBoost = ac.easyMode ? 1.62 : 0.72;
   if (ac.easyMode) {
-    dampBoost = 1.62;
+    // Instructor assist stabilizes the aircraft, but never substitutes heading
+    // steering for roll or clamps pitch attitude. Full loops and axial rolls remain possible.
     if (ac.onGround) {
-      syncDirectorToAircraft();
       if (input.pitch < 0) cmdPitch = input.pitch * 0.5;
       cmdRoll = 0;
     } else {
-      const speedFactor = clamp((airspeed - 65) / 115, 0.42, 1.12);
-      const turnRate = (ac.gear && agl < 120 ? 0.62 : 1.12) * speedFactor;
-      director.heading = wrapAngle(director.heading + input.roll * turnRate * dt);
-      director.pitch = clamp(director.pitch + input.pitch * 0.78 * dt, -0.66, 0.66);
-      if (Math.abs(input.pitch) < 0.03 && Math.abs(director.pitch) < 0.07) director.pitch *= Math.exp(-3.5 * dt);
-      const cp = Math.cos(director.pitch);
-      _tgtDir.set(-Math.sin(director.heading) * cp, Math.sin(director.pitch), Math.cos(director.heading) * cp).normalize();
-      _tBody.copy(_tgtDir).applyQuaternion(_invQ);
-      const curHdg = Math.atan2(-_fwd.x, _fwd.z), hdgErr = wrapAngle(director.heading - curHdg);
-      const curBank = Math.atan2(_left.y, _up.y), maxBank = (ac.gear && agl < 110) ? 0.48 : 1.22;
-      const desBank = clamp(hdgErr * 2.25, -maxBank, maxBank);
-      const errPitch = Math.atan2(_tBody.y, Math.max(_tBody.z, 0.15));
-      const errYaw   = Math.atan2(-_tBody.x, Math.max(_tBody.z, 0.15));
-      cmdRoll  = clamp((desBank - curBank) * 2.65 - ac.angVel.z * 0.95, -1, 1);
-      const gLimit = ac.easyMode ? 7.2 : 9.0;
+      const gLimit = 7.2;
       const gMargin = clamp((gLimit - Math.max(0, ac.gForce)) / 1.35, 0.18, 1);
-      cmdPitch = clamp(errPitch * 3.25 + ac.angVel.x * 0.82, -0.92, 0.92)
-        * gMargin;
-      cmdYaw   = clamp(input.yaw + errYaw * 1.35 - beta * 0.45, -1, 1);
+      cmdPitch *= gMargin;
+      // Gentle coordination only; the pilot retains direct pitch, roll and yaw authority.
+      cmdYaw = clamp(input.yaw - beta * 0.45, -1, 1);
     }
   }
 
@@ -1852,7 +1840,7 @@ function stepPhysics(dt) {
   // The simulator mode keeps the pilot fully responsible for AoA management.
   if (ac.easyMode && !ac.onGround) {
     const aoaAbs = Math.abs(alphaDeg);
-    const protect = smoothstep(18, 29, aoaAbs);
+    const protect = smoothstep(23, 35, aoaAbs);
     if (alphaDeg > 0) cmdPitch = Math.min(cmdPitch, 0.26 - protect * 0.68);
     else if (alphaDeg < 0) cmdPitch = Math.max(cmdPitch, -0.26 + protect * 0.68);
     cmdRoll *= 1 - protect * 0.16;
@@ -1872,7 +1860,10 @@ function stepPhysics(dt) {
   const stability = clamp(qDyn / 18000, 0, 1);
   ac.angVel.x *= 1 - stability * 0.0008;
   ac.angVel.z *= 1 - stability * 0.00055;
-  ac.angVel.clampLength(0, 3.2);
+  // Axis-specific rate guards preserve axial rolls without limiting pitch attitude.
+  ac.angVel.x = clamp(ac.angVel.x, -2.8, 2.8);
+  ac.angVel.y = clamp(ac.angVel.y, -1.9, 1.9);
+  ac.angVel.z = clamp(ac.angVel.z, -4.4, 4.4);
   const wMag = ac.angVel.length();
   if (wMag > 1e-6) { _axis.copy(ac.angVel).divideScalar(wMag); _dq.setFromAxisAngle(_axis, wMag * dt); ac.quat.multiply(_dq).normalize(); }
   if (ac.pos.y > MAX_ALT) { ac.pos.y = MAX_ALT; if (ac.vel.y > 0) ac.vel.y = 0; }
