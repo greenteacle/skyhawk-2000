@@ -115,6 +115,31 @@
     </div>
   </div>
 </div>
+<script>
+(function () {
+  function showLoadError(message) {
+    var loader = document.getElementById('loader');
+    if (!loader || loader.classList.contains('done')) return;
+    var stage = document.getElementById('loadStage');
+    var detail = document.getElementById('loadDetail');
+    var percent = document.getElementById('loadPercent');
+    var fill = document.getElementById('loadFill');
+    var hint = loader.querySelector('.loadHint');
+    if (stage) stage.textContent = 'Unable to start the simulator';
+    if (detail) detail.textContent = 'INITIALIZATION ERROR';
+    if (percent) percent.textContent = '!';
+    if (fill) fill.style.width = '100%';
+    if (hint) hint.textContent = (message || 'A required script could not be loaded.') + ' Check your connection and reload the page.';
+  }
+  window.addEventListener('error', function (event) {
+    showLoadError(event.message || 'A required script or resource could not be loaded.');
+  });
+  window.addEventListener('unhandledrejection', function (event) {
+    var reason = event.reason;
+    showLoadError(reason && reason.message ? reason.message : 'A required startup task failed.');
+  });
+})();
+</script>
 <script type="module" src="./assets/game.js"></script>
 </body>
 </html>
