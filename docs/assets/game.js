@@ -1317,8 +1317,10 @@ const ac = {
   quat: new THREE.Quaternion(), prevQuat: new THREE.Quaternion(), renderQuat: new THREE.Quaternion(),
   angVel: new THREE.Vector3(),
   throttle: 0.0,
-  mass: 5000, wingArea: 26, chord: 2.3,
-  maxDryThrust: 44000, maxABThrust: 82000, engineSpool: 0,
+  // Approximate Su-33 operating configuration; public dimensions, not classified flight-test data.
+  mass: 22000, wingArea: 67.8, chord: 4.6,
+  maxDryThrust: 149000, maxABThrust: 245000, engineSpool: 0,
+  elevator: 0, aileron: 0, rudder: 0,
   gear: true, gearDeploy: 1, flapsIdx: 0, flapsDeploy: 0,
   airbrake: false, airbrakeDeploy: 0, brakeHold: false,
   easyMode: true,
@@ -1695,7 +1697,9 @@ function stepPhysics(dt) {
 
   // Continuous lift curve: lift peaks at critical AoA, then decays smoothly.
   const absAlpha = Math.abs(alphaDeg), alphaSign = Math.sign(alphaDeg) || 1;
-  const clPeak = cl0 + clSlope * stallDeg;
+  // Keep the lift curve continuous at critical AoA, then model progressive
+  // separation rather than an abrupt binary loss of lift.
+  const clPeak = clamp(cl0 + clSlope * stallDeg, 0.25, 2.05);
   let CL;
   if (absAlpha <= stallDeg) CL = cl0 + clSlope * alphaDeg;
   else {
@@ -1835,8 +1839,7 @@ function stepPhysics(dt) {
     ? 1 - smoothstep(0.82, 1.15, mach) * 0.18
     : 0.82;
   const auth = Math.min(qDyn, 58000) * ac.wingArea * ac.chord * machControl;
-  const dampRef = 0.5 * atm.rho * Math.max(airspeed, 12) * ac.wingArea * ac.chord * 12;
-  // Easy mode gently limits excessive angle of attack before the wing reaches stall.
+  // Instructor mode gently limits excessive angle of attack before the wing reaches stall.
   // The simulator mode keeps the pilot fully responsible for AoA management.
   if (ac.easyMode && !ac.onGround) {
     const aoaAbs = Math.abs(alphaDeg);
@@ -1846,21 +1849,45 @@ function stepPhysics(dt) {
     cmdRoll *= 1 - protect * 0.16;
   }
 
-  const stallNoseDown = ac.stall ? Math.sign(alpha) * auth * (ac.easyMode ? 0.00065 : 0.0011) : 0;
-  const stallWingDrop = (ac.stall && !ac.easyMode) ? Math.sin(simTime * 2.2) * auth * 0.00055 : 0;
-  const pitchAuthority = ac.easyMode ? 0.0019 : 0.0020;
-  const rollAuthority = ac.easyMode ? 0.00225 : 0.00235;
-  const yawAuthority = ac.easyMode ? 0.0010 : 0.00115;
+  // Flight-control surfaces have finite actuator response. Commands are not
+  // applied as instantaneous body torques.
+  const surfaceRate = ac.easyMode ? 4.8 : 3.8;
+  const surfaceBlend = 1 - Math.exp(-surfaceRate * dt);
+  const controlEffectiveness = 1 - smoothstep(stallDeg - 1, stallDeg + 15, Math.abs(alphaDeg)) * 0.62;
+  ac.elevator += (cmdPitch * 0.40 - ac.elevator) * surfaceBlend;
+  ac.aileron += (cmdRoll * 0.34 - ac.aileron) * surfaceBlend;
+  ac.rudder += (cmdYaw * 0.32 - ac.rudder) * surfaceBlend;
 
-  ac.angVel.x += ((-cmdPitch * auth * pitchAuthority - ac.angVel.x * dampRef * 0.0090 * dampBoost + alpha * auth * 0.0011 + stallNoseDown) / 155) * dt;
-  const adverseYaw = -cmdRoll * 0.00018 * (ac.easyMode ? 0.1 : 1);
-  ac.angVel.y += ((-cmdYaw * auth * yawAuthority - ac.angVel.y * dampRef * 0.0090 * dampBoost + beta * auth * 0.00135 + adverseYaw * auth) / 225) * dt;
-  ac.angVel.z += ((cmdRoll * auth * rollAuthority - ac.angVel.z * dampRef * 0.0075 * dampBoost + beta * auth * 0.0005 + stallWingDrop) / 108) * dt;
+  // Approximate rigid-body inertias from public Su-33 dimensions. This is a
+  // game-level mass distribution estimate, not a claim of exact aircraft data.
+  const span = 14.7, length = 21.9, height = 5.9;
+  const inertiaPitch = ac.mass * (length * length + height * height) / 12;
+  const inertiaYaw = ac.mass * (length * length + span * span) / 12;
+  const inertiaRoll = ac.mass * (span * span + height * height) / 12;
 
-  const stability = clamp(qDyn / 18000, 0, 1);
-  ac.angVel.x *= 1 - stability * 0.0008;
-  ac.angVel.z *= 1 - stability * 0.00055;
-  // Axis-specific rate guards preserve axial rolls without limiting pitch attitude.
+  const speedForRates = Math.max(airspeed, 35);
+  const pitchRateHat = ac.angVel.x * ac.chord / (2 * speedForRates);
+  const yawRateHat = ac.angVel.y * span / (2 * speedForRates);
+  const rollRateHat = ac.angVel.z * span / (2 * speedForRates);
+
+  // Stability/control derivatives: x=pitch, y=yaw, z=roll in this model's
+  // local coordinate convention. Moments scale with dynamic pressure and area.
+  const pitchMomentCoeff = (-0.95 * ac.elevator + 0.38 * alpha - 5.5 * pitchRateHat) * controlEffectiveness;
+  const yawMomentCoeff = (-0.16 * ac.rudder + 0.65 * beta - 2.1 * yawRateHat
+    - ac.aileron * 0.025) * controlEffectiveness;
+  const rollMomentCoeff = (0.12 * ac.aileron + 0.08 * beta - 0.95 * rollRateHat) * controlEffectiveness;
+
+  const pitchMoment = qDyn * ac.wingArea * ac.chord * pitchMomentCoeff;
+  const yawMoment = qDyn * ac.wingArea * span * yawMomentCoeff;
+  const rollMoment = qDyn * ac.wingArea * span * rollMomentCoeff;
+
+  // Euler rigid-body equations include gyroscopic coupling between axes.
+  const p = ac.angVel.x, q = ac.angVel.y, r = ac.angVel.z;
+  ac.angVel.x += (pitchMoment - (inertiaRoll - inertiaYaw) * q * r) / inertiaPitch * dt;
+  ac.angVel.y += (yawMoment - (inertiaPitch - inertiaRoll) * r * p) / inertiaYaw * dt;
+  ac.angVel.z += (rollMoment - (inertiaYaw - inertiaPitch) * p * q) / inertiaRoll * dt;
+
+  // Keep numerical extremes bounded while allowing a complete axial roll.
   ac.angVel.x = clamp(ac.angVel.x, -2.8, 2.8);
   ac.angVel.y = clamp(ac.angVel.y, -1.9, 1.9);
   ac.angVel.z = clamp(ac.angVel.z, -4.4, 4.4);
