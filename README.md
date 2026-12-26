@@ -1,43 +1,61 @@
 # Sky Hawk 2000 — Su-33 Flanker-D
 
-Browser flight simulator optimized for mobile.
+A browser-based Su-33 flight simulator with adaptive rendering and streamed procedural terrain.
 
 ## Play
 
-**https://greenteacle.github.io/skyhawk-2000/**
+https://greenteacle.github.io/skyhawk-2000/
 
-## Structure (faster loading)
+## Source layout
 
 ```
 docs/
-  index.html          # thin shell
-  assets/style.css    # styles (cached separately)
-  assets/game.js      # game logic (loads in parallel with Three.js)
+  index.html          # GitHub Pages entry point and startup error fallback
+  assets/
+    style.css         # cached interface styles
+    game.js           # simulator and terrain generation
 ```
 
-Three.js loads from jsDelivr **minified** module (`three.module.min.js`) with `modulepreload`.
+The published page uses the `/docs` folder on `main`. Keep the JavaScript at
+`docs/assets/game.js`; the page preloads and imports that exact path.
 
-## Enable GitHub Pages
+Three.js is loaded as a pinned ES module from jsDelivr. A network connection is
+required on first load.
 
-1. **Settings → Pages**
-2. Source: **Deploy from a branch**
-3. Branch: **main**
-4. Folder: **/docs**  ← important (not root)
-5. Save → wait 1–2 minutes
+## GitHub Pages
 
-## Local
+1. Open **Settings → Pages**.
+2. Select **Deploy from a branch**.
+3. Select branch **main** and folder **/docs**.
+4. Save and wait for the Pages deployment to finish.
+
+## Local preview
+
+Serve the `docs` directory over HTTP (ES modules and workers do not work reliably
+when opening the HTML file directly):
 
 ```bash
 npx serve docs
 ```
 
+## Performance notes
+
+- Terrain generation runs in a Web Worker when supported, with a budgeted
+  main-thread fallback.
+- Terrain is generated around the aircraft and streamed as it moves.
+- Device pixel ratio, terrain LOD, object density, and worker concurrency adapt
+  to touch devices and lower-powered hardware.
+- The startup indicator reaches 100% only after the required nearby terrain is
+  ready. If the playable scene must be shown before that, it reports 90% and
+  identifies background streaming instead of claiming the world is complete.
+
 ## Controls
 
 | Input | Action |
-|--------|--------|
-| Stick / WASD | Pitch & roll |
-| Q/E | Yaw |
-| Space/Shift | Throttle |
-| G / C / V | Gear / Flaps / Brake |
-| X | Easy ↔ Sim |
+| --- | --- |
+| Stick / WASD | Pitch and roll |
+| Q / E | Yaw |
+| Space / Shift | Throttle |
+| G / C / V | Gear / flaps / brake |
+| X | Easy / simulation mode |
 | R | Reset |
