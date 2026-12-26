@@ -114,9 +114,15 @@ function atmosphere(alt) {
 // ============================================================
 const renderer = new THREE.WebGLRenderer({
   antialias: !IS_TOUCH && !IS_LOW_END,
-  powerPreference: 'high-performance',
-  stencil: false
+  alpha: false,
+  depth: true,
+  stencil: false,
+  powerPreference: 'default',
+  failIfMajorPerformanceCaveat: false,
+  precision: 'mediump'
 });
+renderer.setClearColor(0x0a1c2e, 1);
+renderer.autoClear = true;
 // Cap DPR hard on mobile to protect fill-rate and memory
 const MAX_DPR = Math.min(window.devicePixelRatio || 1, IS_LOW_END ? 1.1 : (IS_TOUCH ? 1.25 : 2));
 const MIN_DPR = IS_LOW_END ? 0.55 : 0.65;
@@ -124,7 +130,56 @@ let currentDpr = MAX_DPR;
 renderer.setPixelRatio(currentDpr);
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.sortObjects = true;
+// Keep the WebGL surface in a predictable full-screen layer on mobile browsers.
+// The game UI is rendered above it using explicit z-index values.
+Object.assign(renderer.domElement.style, {
+  position: 'fixed',
+  inset: '0',
+  display: 'block',
+  width: '100vw',
+  height: '100vh',
+  zIndex: '1',
+  pointerEvents: 'none',
+  outline: 'none'
+});
+renderer.domElement.setAttribute('aria-label', 'Sky Hawk 2000 3D flight scene');
 document.body.insertBefore(renderer.domElement, document.body.firstChild);
+
+let renderFailure = null;
+let renderStatusEl = null;
+function reportRenderFailure(error, source = 'RENDERER') {
+  if (renderFailure) return;
+  renderFailure = error instanceof Error ? error : new Error(String(error));
+  console.error('[Sky Hawk renderer]', source, renderFailure);
+  if (!renderStatusEl) {
+    renderStatusEl = document.createElement('div');
+    renderStatusEl.id = 'renderStatus';
+    renderStatusEl.setAttribute('role', 'alert');
+    Object.assign(renderStatusEl.style, {
+      position: 'fixed', left: '50%', top: '50%', transform: 'translate(-50%, -50%)',
+      zIndex: '40', width: 'min(90vw, 440px)', padding: '16px',
+      border: '1px solid rgba(255,120,100,.7)', borderRadius: '12px',
+      background: 'rgba(8,15,24,.94)', color: '#ffe3dc',
+      font: '12px/1.55 monospace', whiteSpace: 'pre-wrap',
+      overflowWrap: 'anywhere', textAlign: 'left', pointerEvents: 'none'
+    });
+    document.body.appendChild(renderStatusEl);
+  }
+  renderStatusEl.textContent = '3D RENDER ERROR\\n' + source + '\\n' +
+    (renderFailure.message || String(renderFailure)) +
+    '\\n\\nWebGL: ' + (renderer.getContext() ? 'context created' : 'unavailable') +
+    '\\nRenderer: Three.js r160';
+}
+renderer.domElement.addEventListener('webglcontextlost', event => {
+  event.preventDefault();
+  reportRenderFailure(new Error('The browser lost the WebGL context. Try reloading or reducing other open tabs.'), 'WEBGL CONTEXT LOST');
+});
+renderer.domElement.addEventListener('webglcontextrestored', () => {
+  renderFailure = null;
+  if (renderStatusEl) renderStatusEl.remove();
+  renderStatusEl = null;
+  console.info('[Sky Hawk renderer] WebGL context restored');
+});
 
 const FPS_CAPS = [0, 60, 30];
 let fpsCapIdx = 0, fpsCap = FPS_CAPS[0];
@@ -1807,7 +1862,7 @@ function resizeHUD() {
 }
 addEventListener('resize', () => {
   const w = window.innerWidth, h = window.innerHeight;
-  renderer.setSize(w, h); renderer.setPixelRatio(currentDpr);
+  renderer.setPixelRatio(currentDpr); renderer.setSize(w, h);
   camera.aspect = w / h; camera.updateProjectionMatrix(); resizeHUD();
 });
 resizeHUD();
@@ -2041,7 +2096,7 @@ function loop(now) {
     updateClouds(ac.renderPos.x, ac.renderPos.z, dt, 4.0, 1.8);
     updateMenuCamera(dt);
     cullChunksToFrustum();
-    renderer.render(scene, camera);
+    try { renderer.render(scene, camera); } catch (error) { reportRenderFailure(error); }
     return;
   }
 
