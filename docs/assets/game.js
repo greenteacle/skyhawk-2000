@@ -1673,11 +1673,14 @@ function stepPhysics(dt) {
   const clSlope = 0.084 * pg;
   ac.stall = vMag > 18 && Math.abs(alphaDeg) > stallDeg;
 
+  // Continuous lift curve: lift peaks at critical AoA, then decays smoothly.
+  const absAlpha = Math.abs(alphaDeg), alphaSign = Math.sign(alphaDeg) || 1;
+  const clPeak = cl0 + clSlope * stallDeg;
   let CL;
-  if (Math.abs(alphaDeg) <= stallDeg) CL = cl0 + clSlope * alphaDeg;
+  if (absAlpha <= stallDeg) CL = cl0 + clSlope * alphaDeg;
   else {
-    const sgn = Math.sign(alphaDeg), excess = Math.abs(alphaDeg) - stallDeg;
-    CL = (cl0 + sgn * clSlope * stallDeg) * Math.exp(-excess * 0.05) + sgn * 0.30;
+    const postStall = absAlpha - stallDeg;
+    CL = alphaSign * (0.30 + (clPeak - 0.30) * Math.exp(-postStall * 0.075));
   }
   CL = clamp(CL, -1.5, 2.05);
 
@@ -1686,8 +1689,11 @@ function stepPhysics(dt) {
     waveDrag = 0.018 * Math.exp(-Math.pow((mach - 1.02) / 0.12, 2))
       + (mach > 1.0 ? Math.min(0.013, (mach - 1.0) * 0.008 + 0.005) : 0);
   }
-  const CD = 0.0135 + waveDrag + (CL * CL) / (Math.PI * 5.0 * 0.84) + Math.abs(beta) * 0.32
-    + (ac.stall ? 0.20 : 0) + ac.gearDeploy * 0.025 + ac.flapsDeploy * 0.065 + ac.airbrakeDeploy * 0.10;
+  // Induced drag makes high-G turns trade speed for manoeuvrability.
+  const inducedDrag = (CL * CL) / (Math.PI * 5.0 * 0.84);
+  const transonicDrag = waveDrag * (1 + Math.max(0, Math.abs(alphaDeg) - 8) * 0.012);
+  const CD = 0.0145 + transonicDrag + inducedDrag + Math.abs(beta) * 0.32
+    + (ac.stall ? 0.16 : 0) + ac.gearDeploy * 0.025 + ac.flapsDeploy * 0.065 + ac.airbrakeDeploy * 0.10;
 
   const terrainH = heightAt(ac.pos.x, ac.pos.z);
   const surfaceH = terrainH > SEA_LEVEL ? terrainH : SEA_LEVEL;
@@ -1809,13 +1815,19 @@ function stepPhysics(dt) {
       const errPitch = Math.atan2(_tBody.y, Math.max(_tBody.z, 0.15));
       const errYaw   = Math.atan2(-_tBody.x, Math.max(_tBody.z, 0.15));
       cmdRoll  = clamp((desBank - curBank) * 2.65 - ac.angVel.z * 0.95, -1, 1);
+      const gLimit = ac.easyMode ? 7.2 : 9.0;
+      const gMargin = clamp((gLimit - Math.max(0, ac.gForce)) / 1.35, 0.18, 1);
       cmdPitch = clamp(errPitch * 3.25 + ac.angVel.x * 0.82, -0.92, 0.92)
-        * clamp(1 - Math.max(0, Math.abs(ac.gForce) - 6.2) * 0.16, 0.38, 1);
+        * gMargin;
       cmdYaw   = clamp(input.yaw + errYaw * 1.35 - beta * 0.45, -1, 1);
     }
   }
 
-  const auth = Math.min(qDyn, 58000) * ac.wingArea * ac.chord;
+  // Control authority follows dynamic pressure, with a mild transonic reduction.
+  const machControl = mach < 0.82 ? 1 : mach < 1.15
+    ? 1 - smoothstep(0.82, 1.15, mach) * 0.18
+    : 0.82;
+  const auth = Math.min(qDyn, 58000) * ac.wingArea * ac.chord * machControl;
   const dampRef = 0.5 * atm.rho * Math.max(airspeed, 12) * ac.wingArea * ac.chord * 12;
   // Easy mode gently limits excessive angle of attack before the wing reaches stall.
   // The simulator mode keeps the pilot fully responsible for AoA management.
@@ -1940,7 +1952,10 @@ function updateCamera(dt) {
   const height = portrait ? 9.8 : 7.8, lookAhead = portrait ? 27 : 25;
   _desPos.copy(ac.renderPos).addScaledVector(_cfwd, -dist).addScaledVector(_cup, height);
   _desLook.copy(ac.renderPos).addScaledVector(_cfwd, lookAhead);
-  const posK = 1 - Math.exp(-5.2 * dt), lookK = 1 - Math.exp(-7.8 * dt);
+  // Camera catches up faster during manoeuvres, while remaining damped in cruise.
+  const manoeuvre = clamp(ac.angVel.length() * 0.22 + Math.abs(ac.gForce - 1) * 0.055, 0, 1);
+  const posRate = 5.2 + manoeuvre * 2.0, lookRate = 7.8 + manoeuvre * 1.6;
+  const posK = 1 - Math.exp(-posRate * dt), lookK = 1 - Math.exp(-lookRate * dt);
   camPos.lerp(_desPos, posK); camLook.lerp(_desLook, lookK);
   if (ac.shake > 0.01) {
     const s = ac.shake * 0.72;
@@ -2018,7 +2033,9 @@ function drawHUD(fpsVal, avgMsVal) {
   _hleft.set(1, 0, 0).applyQuaternion(ac.renderQuat);
   _hup.set(0, 1, 0).applyQuaternion(ac.renderQuat);
 
-  const spd = Math.round(ac.airspeed * 1.94384), machTxt = ac.mach.toFixed(2);
+  const densityRatio = atmosphere(ac.pos.y).rho / RHO0;
+  const spd = Math.round(ac.airspeed * Math.sqrt(Math.max(0, densityRatio)) * 1.94384);
+  const machTxt = ac.mach.toFixed(2);
   const alt = Math.round(ac.pos.y * 3.28084), vsi = Math.round(ac.vsiFpm / 10) * 10;
   const hdg = Math.round((Math.atan2(-_hfwd.x, _hfwd.z) * 57.2957795 + 360) % 360) % 360;
   const gTxt = ac.gForce.toFixed(1), thr = Math.round(ac.throttle * 100);
