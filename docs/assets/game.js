@@ -1603,7 +1603,14 @@ function readInput(dt) {
   if (keys['ShiftLeft'] || keys['ShiftRight']) thrDelta -= 1;
   ac.brakeHold = !!keys['KeyB'];
   if (stickL.active) { roll += stickL.x; pitch += -stickL.y; }
-  input.pitch = clamp(pitch, -1, 1); input.roll = clamp(roll, -1, 1); input.yaw = clamp(yaw, -1, 1);
+  const response = 1 - Math.exp(-dt * (ac.easyMode ? 8.5 : 11.5));
+  const targetPitch = clamp(pitch, -1, 1), targetRoll = clamp(roll, -1, 1), targetYaw = clamp(yaw, -1, 1);
+  input.pitch += (targetPitch - input.pitch) * response;
+  input.roll += (targetRoll - input.roll) * response;
+  input.yaw += (targetYaw - input.yaw) * response;
+  if (Math.abs(input.pitch) < 0.008) input.pitch = 0;
+  if (Math.abs(input.roll) < 0.008) input.roll = 0;
+  if (Math.abs(input.yaw) < 0.008) input.yaw = 0;
   if (thrDelta !== 0) { ac.throttle = clamp(ac.throttle + thrDelta * dt * 0.65, 0, 1); syncThrottleUI(); }
 }
 
@@ -1631,7 +1638,7 @@ function stepPhysics(dt) {
   const windStr = 2.0 + Math.min(14, ac.pos.y * 0.0016);
   _wind.set(windStr * 0.7, 0, windStr * 0.35);
   if (ac.agl < 220 && ac.airspeed > 25) {
-    const gust = (1 - ac.agl / 220) * 1.4;
+    const gust = (1 - ac.agl / 220) * (ac.easyMode ? 0.45 : 0.85);
     _wind.x += Math.sin(simTime * 1.9 + ac.pos.z * 0.02) * gust;
     _wind.y += Math.cos(simTime * 2.7 + ac.pos.x * 0.02) * gust * 0.55;
   }
@@ -1659,7 +1666,7 @@ function stepPhysics(dt) {
   pg = clamp(pg, 0.78, 1.36);
 
   const alphaDeg = alpha * 57.2957795;
-  const stallDeg = (ac.easyMode ? 22 : 19.5) + ac.flapsDeploy * 4.5;
+  const stallDeg = (ac.easyMode ? 27 : 21) + ac.flapsDeploy * 4.5;
   const cl0 = 0.12 + ac.flapsDeploy * 0.58;
   const clSlope = 0.084 * pg;
   ac.stall = vMag > 18 && Math.abs(alphaDeg) > stallDeg;
@@ -1780,39 +1787,52 @@ function stepPhysics(dt) {
 
   let cmdPitch = input.pitch, cmdRoll = input.roll, cmdYaw = input.yaw, dampBoost = 0.72;
   if (ac.easyMode) {
-    dampBoost = 1.65;
+    dampBoost = 2.05;
     if (ac.onGround) {
       syncDirectorToAircraft();
       if (input.pitch < 0) cmdPitch = input.pitch * 0.5;
       cmdRoll = 0;
     } else {
-      const turnRate = ac.gear && agl < 120 ? 0.65 : 1.15;
+      const turnRate = ac.gear && agl < 120 ? 0.48 : 0.88;
       director.heading = wrapAngle(director.heading + input.roll * turnRate * dt);
-      director.pitch = clamp(director.pitch + input.pitch * 0.85 * dt, -0.95, 0.95);
+      director.pitch = clamp(director.pitch + input.pitch * 0.62 * dt, -0.58, 0.58);
       if (Math.abs(input.pitch) < 0.03 && Math.abs(director.pitch) < 0.07) director.pitch *= Math.exp(-3.5 * dt);
       const cp = Math.cos(director.pitch);
       _tgtDir.set(-Math.sin(director.heading) * cp, Math.sin(director.pitch), Math.cos(director.heading) * cp).normalize();
       _tBody.copy(_tgtDir).applyQuaternion(_invQ);
       const curHdg = Math.atan2(-_fwd.x, _fwd.z), hdgErr = wrapAngle(director.heading - curHdg);
       const curBank = Math.atan2(_left.y, _up.y), maxBank = (ac.gear && agl < 110) ? 0.42 : 1.12;
-      const desBank = clamp(hdgErr * 2.35, -maxBank, maxBank);
+      const desBank = clamp(hdgErr * 1.85, -maxBank, maxBank);
       const errPitch = Math.atan2(_tBody.y, Math.max(_tBody.z, 0.15));
       const errYaw   = Math.atan2(-_tBody.x, Math.max(_tBody.z, 0.15));
-      cmdRoll  = clamp((desBank - curBank) * 2.6, -1, 1);
-      cmdPitch = clamp(errPitch * 3.8, -1, 1) * clamp(1 - Math.max(0, Math.abs(ac.gForce) - 6.8) * 0.25, 0.35, 1);
+      cmdRoll  = clamp((desBank - curBank) * 1.9, -0.82, 0.82);
+      cmdPitch = clamp(errPitch * 2.8, -0.78, 0.78) * clamp(1 - Math.max(0, Math.abs(ac.gForce) - 5.5) * 0.22, 0.35, 1);
       cmdYaw   = clamp(input.yaw + errYaw * 1.15, -1, 1);
     }
   }
 
   const auth = Math.min(qDyn, 58000) * ac.wingArea * ac.chord;
   const dampRef = 0.5 * atm.rho * Math.max(airspeed, 12) * ac.wingArea * ac.chord * 12;
-  const stallNoseDown = ac.stall ? Math.sign(alpha) * auth * 0.0014 : 0;
-  const stallWingDrop = (ac.stall && !ac.easyMode) ? Math.sin(simTime * 3.1) * auth * 0.0009 : 0;
+  // Easy mode gently limits excessive angle of attack before the wing reaches stall.
+  // The simulator mode keeps the pilot fully responsible for AoA management.
+  if (ac.easyMode && !ac.onGround) {
+    const aoaAbs = Math.abs(alphaDeg);
+    const protect = smoothstep(14, 25, aoaAbs);
+    if (alphaDeg > 0) cmdPitch = Math.min(cmdPitch, 0.18 - protect * 0.58);
+    else if (alphaDeg < 0) cmdPitch = Math.max(cmdPitch, -0.18 + protect * 0.58);
+    cmdRoll *= 1 - protect * 0.28;
+  }
 
-  ac.angVel.x += ((-cmdPitch * auth * 0.0023 - ac.angVel.x * dampRef * 0.0068 * dampBoost + alpha * auth * 0.0015 + stallNoseDown) / 145) * dt;
-  const adverseYaw = -cmdRoll * 0.00024 * (ac.easyMode ? 0.1 : 1);
-  ac.angVel.y += ((-cmdYaw * auth * 0.0013 - ac.angVel.y * dampRef * 0.0075 * dampBoost + beta * auth * 0.0019 + adverseYaw * auth) / 210) * dt;
-  ac.angVel.z += ((cmdRoll * auth * 0.0027 - ac.angVel.z * dampRef * 0.0052 * dampBoost + beta * auth * 0.0008 + stallWingDrop) / 92) * dt;
+  const stallNoseDown = ac.stall ? Math.sign(alpha) * auth * (ac.easyMode ? 0.00065 : 0.0011) : 0;
+  const stallWingDrop = (ac.stall && !ac.easyMode) ? Math.sin(simTime * 2.2) * auth * 0.00055 : 0;
+  const pitchAuthority = ac.easyMode ? 0.00175 : 0.0020;
+  const rollAuthority = ac.easyMode ? 0.0020 : 0.00235;
+  const yawAuthority = ac.easyMode ? 0.0010 : 0.00115;
+
+  ac.angVel.x += ((-cmdPitch * auth * pitchAuthority - ac.angVel.x * dampRef * 0.0090 * dampBoost + alpha * auth * 0.0011 + stallNoseDown) / 155) * dt;
+  const adverseYaw = -cmdRoll * 0.00018 * (ac.easyMode ? 0.1 : 1);
+  ac.angVel.y += ((-cmdYaw * auth * yawAuthority - ac.angVel.y * dampRef * 0.0090 * dampBoost + beta * auth * 0.00135 + adverseYaw * auth) / 225) * dt;
+  ac.angVel.z += ((cmdRoll * auth * rollAuthority - ac.angVel.z * dampRef * 0.0075 * dampBoost + beta * auth * 0.0005 + stallWingDrop) / 108) * dt;
 
   const stability = clamp(qDyn / 18000, 0, 1);
   ac.angVel.x *= 1 - stability * 0.0008;
@@ -1828,7 +1848,7 @@ function stepPhysics(dt) {
     showBanner(`SONIC BOOM — MACH ${mach.toFixed(2)}`, `${Math.round(ac.airspeed * 1.94384)} KT · ${Math.round(ac.pos.y * 3.28084)} FT`, 'sonic', 2.4);
   } else if (mach < 0.93) ac.soundBroken = false;
 
-  if (ac.stall && !ac.onGround) ac.shake = Math.max(ac.shake, 0.22);
+  if (ac.stall && !ac.onGround) ac.shake = Math.max(ac.shake, ac.easyMode ? 0.025 : 0.09);
   if (mach > 0.94 && mach < 1.06) ac.shake = Math.max(ac.shake, 0.13);
   ac.shake *= Math.exp(-4.5 * dt);
 
