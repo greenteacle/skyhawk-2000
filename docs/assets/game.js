@@ -2152,7 +2152,8 @@ function loop(now) {
 
   if (bannerTimer > 0 && !ac.crashed) { bannerTimer -= dt; if (bannerTimer <= 0) bannerEl.className = ''; }
   updateAudio(dt); updateCamera(dt); cullChunksToFrustum();
-  try { renderer.render(scene, camera); } catch (error) { reportRenderFailure(error); }\n  drawHUD(fps, avgFrameMs);
+  try { renderer.render(scene, camera); } catch (error) { reportRenderFailure(error); }
+  drawHUD(fps, avgFrameMs);
 
   statAcc += rawMs; statCount++;
   if (statAcc >= 500) {
