@@ -1721,7 +1721,7 @@ function stepPhysics(dt) {
       + (mach > 1.0 ? Math.min(0.013, (mach - 1.0) * 0.008 + 0.005) : 0);
   }
   // Induced drag makes high-G turns trade speed for manoeuvrability.
-  const inducedDrag = (CL * CL) / (Math.PI * 5.0 * 0.84);
+  const inducedDrag = (CL * CL) / (Math.PI * 3.2 * 0.82);
   const transonicDrag = waveDrag * (1 + Math.max(0, Math.abs(alphaDeg) - 8) * 0.012);
   const CD = 0.0145 + transonicDrag + inducedDrag + Math.abs(beta) * 0.32
     + (ac.stall ? 0.16 : 0) + ac.gearDeploy * 0.025 + ac.flapsDeploy * 0.065 + ac.airbrakeDeploy * 0.10;
