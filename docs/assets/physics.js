@@ -68,7 +68,8 @@ export function createPhysicsEngine(world, hooks) {
     pg = clamp(pg, 0.78, 1.36);
 
     const alphaDeg = alpha * 57.2957795;
-    const stallDeg = (ac.easyMode ? 27 : 21) + ac.flapsDeploy * 4.5;
+    // Su-33 canards and vortex lift support a higher maneuver AoA.
+    const stallDeg = (ac.easyMode ? 30 : 25) + ac.flapsDeploy * 4.5;
     const cl0 = 0.12 + ac.flapsDeploy * 0.58;
     const clSlope = 0.084 * pg;
     ac.stall = vMag > 18 && Math.abs(alphaDeg) > stallDeg;
@@ -94,11 +95,12 @@ export function createPhysicsEngine(world, hooks) {
         + (mach > 1.0 ? Math.min(0.013, (mach - 1.0) * 0.008 + 0.005) : 0);
     }
     const sinA = Math.sin(alpha);
-    const stallPlateDrag = sinA * sinA * 0.92;
-    const inducedDrag = (CL * CL) / (Math.PI * 3.2 * 0.82);
+    // Flat-plate drag ramps in only beyond normal maneuver AoA (> 16°).
+    const stallPlateDrag = smoothstep(16, 42, absAlpha) * sinA * sinA * 0.85;
+    const inducedDrag = (CL * CL) / (Math.PI * 4.5 * 0.88);
     const transonicDrag = waveDrag * (1 + Math.max(0, absAlpha - 8) * 0.012);
-    const CD = 0.0145 + transonicDrag + inducedDrag + Math.abs(beta) * 0.32
-      + stallPlateDrag + (ac.stall ? 0.08 : 0)
+    const CD = 0.0145 + transonicDrag + inducedDrag + Math.abs(beta) * 0.28
+      + stallPlateDrag + (ac.stall ? 0.06 : 0)
       + ac.gearDeploy * 0.025 + ac.flapsDeploy * 0.065 + ac.airbrakeDeploy * 0.10;
 
     const terrainH = groundHeightAt(ac.pos.x, ac.pos.z);
@@ -225,7 +227,7 @@ export function createPhysicsEngine(world, hooks) {
     if (ac.easyMode && !ac.onGround) {
       const speedFactor = 0.58 + 0.42 * smoothstep(45, 130, airspeed);
       const maxTurnRate = 1.10 * speedFactor;
-      const maxPitchRate = 1.15 * speedFactor;
+      const maxPitchRate = 0.88 * speedFactor;
       const maxBank = 0.95 + (1.28 - 0.95) * smoothstep(55, 130, airspeed);
 
       // World-up yaw: positive roll input turns right.
@@ -241,6 +243,14 @@ export function createPhysicsEngine(world, hooks) {
         pitchRateWorld = -input.pitch * maxPitchRate;
         if (curPitch > 1.28 && pitchRateWorld < 0) pitchRateWorld *= Math.max(0, (1.36 - curPitch) / 0.08);
         if (curPitch < -1.28 && pitchRateWorld > 0) pitchRateWorld *= Math.max(0, (1.36 + curPitch) / 0.08);
+
+        // Smoothly limit pitch input as AoA approaches the safe maneuver envelope.
+        const maxSafeAoA = 20 + ac.flapsDeploy * 4;
+        if (pitchRateWorld < 0 && alphaDeg > maxSafeAoA - 6) {
+          pitchRateWorld *= 1 - smoothstep(maxSafeAoA - 6, maxSafeAoA + 2, alphaDeg);
+        } else if (pitchRateWorld > 0 && alphaDeg < -(maxSafeAoA - 6)) {
+          pitchRateWorld *= 1 - smoothstep(maxSafeAoA - 6, maxSafeAoA + 2, -alphaDeg);
+        }
         director.pitch = curPitch;
       } else {
         const holdErr = clamp(director.pitch - flightPathPitch, -0.35, 0.35);
@@ -260,13 +270,17 @@ export function createPhysicsEngine(world, hooks) {
       const rateBlend = 1 - Math.exp(-16 * dt);
       ac.angVel.lerp(_wDesired, rateBlend);
 
-      // Reduce lateral skid without changing speed or the aerodynamic force model.
+      // Rebuild body-relative velocity from the latest integrated velocity so
+      // thrust, gravity, drag, and lift are not overwritten by a stale vector.
       if (vMag > 35 && Math.abs(beta) < 1.2) {
-        const grip = smoothstep(35, 95, airspeed) * (ac.stall ? 0.15 : 1.0);
+        _vRel.copy(ac.vel).sub(_wind);
+        _vBody.copy(_vRel).applyQuaternion(_invQ);
+        const curMag = _vBody.length();
+        const grip = smoothstep(35, 95, curMag) * (ac.stall ? 0.15 : 1.0);
         _vBody.x *= Math.exp(-4.2 * grip * dt);
         const newSpeed = _vBody.length();
-        if (newSpeed > 1e-3) {
-          _vBody.multiplyScalar(vMag / newSpeed);
+        if (newSpeed > 1e-3 && curMag > 1e-3) {
+          _vBody.multiplyScalar(curMag / newSpeed);
           ac.vel.copy(_vBody).applyQuaternion(ac.quat).add(_wind);
         }
       }
@@ -299,7 +313,7 @@ export function createPhysicsEngine(world, hooks) {
       const yawRateHat   = ac.angVel.y * span / (2 * speedForRates);
       const rollRateHat  = ac.angVel.z * span / (2 * speedForRates);
 
-      const pitchMomentCoeff = (-0.78 * ac.elevator + 0.28 * alpha - 8.0 * pitchRateHat) * controlEffectiveness;
+      const pitchMomentCoeff = (-0.65 * ac.elevator + 0.55 * alpha - 8.5 * pitchRateHat) * controlEffectiveness;
       const yawMomentCoeff   = (-0.18 * ac.rudder   + 0.55 * beta  - 3.2 * yawRateHat + ac.aileron * 0.025) * controlEffectiveness;
       const rollMomentCoeff  = ( 0.16 * ac.aileron  + 0.08 * beta  - 0.44 * rollRateHat) * controlEffectiveness;
 
