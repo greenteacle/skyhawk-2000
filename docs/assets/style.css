@@ -20,9 +20,9 @@
   #loader .loadBrand{color:#8fffa8;font-size:clamp(18px,4vw,24px);font-weight:900;letter-spacing:3px;}
   #loader .loadAircraft{color:rgba(210,235,250,.72);font-size:10px;letter-spacing:1.8px;}
   #loader .loadStage{margin-top:12px;color:#eaffef;font-size:12px;letter-spacing:1px;}
-  #loader .loadTrack{width:min( min(340px,82vw),340px);height:7px;margin-top:4px;overflow:hidden;border-radius:99px;background:rgba(170,220,240,.14);border:1px solid rgba(150,220,255,.2);}
+  #loader .loadTrack{width:min(340px,82vw);height:7px;margin-top:4px;overflow:hidden;border-radius:99px;background:rgba(170,220,240,.14);border:1px solid rgba(150,220,255,.2);}
   #loader .loadFill{height:100%;width:0%;border-radius:inherit;background:linear-gradient(90deg,#13c879,#a0ffb8);box-shadow:0 0 14px rgba(70,255,145,.45);transition:width .25s ease;}
-  #loader .loadMeta{display:flex;justify-content:space-between;width:min( min(340px,82vw),340px);color:rgba(190,220,235,.65);font:10px monospace;letter-spacing:.6px;}
+  #loader .loadMeta{display:flex;justify-content:space-between;width:min(340px,82vw);color:rgba(190,220,235,.65);font:10px monospace;letter-spacing:.6px;}
   #loader .loadPercent{color:#9dffb5;font-size:12px;font-variant-numeric:tabular-nums;}
   #loader .loadHint{max-width:300px;color:rgba(190,220,235,.5);font:10px/1.5 monospace;letter-spacing:.3px;}
 
