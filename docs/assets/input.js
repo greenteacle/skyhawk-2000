@@ -181,7 +181,7 @@ export function createInputController(ac, cb) {
     ac.brakeHold = !!keys['KeyB'];
     if (stickL.active) { roll += stickL.x; pitch += -stickL.y * pitchSign; }
 
-    const response = 1 - Math.exp(-dt * (ac.easyMode ? 9.5 : 12.0));
+    const response = 1 - Math.exp(-dt * (ac.easyMode ? 22.0 : 16.0));
     input.pitch += (clamp(pitch, -1, 1) - input.pitch) * response;
     input.roll  += (clamp(roll, -1, 1)  - input.roll)  * response;
     input.yaw   += (clamp(yaw, -1, 1)   - input.yaw)   * response;
