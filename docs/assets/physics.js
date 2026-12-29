@@ -13,6 +13,7 @@ export function createPhysicsEngine(world, hooks) {
   const _axis = new THREE.Vector3(), _dq = new THREE.Quaternion(), _tmp = new THREE.Vector3();
   const _wWorld = new THREE.Vector3(), _wLocal = new THREE.Vector3(), _wAngVel = new THREE.Vector3(), _gNorm = new THREE.Vector3();
   const _fLocal = new THREE.Vector3(), _torque = new THREE.Vector3(), _wind = new THREE.Vector3();
+  const _tgtDir = new THREE.Vector3(), _tBody = new THREE.Vector3();
   let simTime = 0;
 
   function stepPhysics(ac, input, director, dt) {
@@ -29,7 +30,7 @@ export function createPhysicsEngine(world, hooks) {
     const windStr = 2.0 + Math.min(14, ac.pos.y * 0.0016);
     _wind.set(windStr * 0.7, 0, windStr * 0.35);
     if (ac.agl < 220 && ac.airspeed > 25) {
-      const gust = (1 - ac.agl / 220) * (ac.easyMode ? 0.45 : 0.85);
+      const gust = (1 - ac.agl / 220) * (ac.easyMode ? 0.35 : 0.85);
       _wind.x += Math.sin(simTime * 1.9 + ac.pos.z * 0.02) * gust;
       _wind.y += Math.cos(simTime * 2.7 + ac.pos.x * 0.02) * gust * 0.55;
     }
@@ -38,6 +39,10 @@ export function createPhysicsEngine(world, hooks) {
     _up.set(0, 1, 0).applyQuaternion(ac.quat);
     _left.set(1, 0, 0).applyQuaternion(ac.quat);
     _invQ.copy(ac.quat).invert();
+
+    const curHeading = Math.atan2(-_fwd.x, _fwd.z);
+    const curPitch = Math.asin(clamp(_fwd.y, -1, 1));
+    const curRoll = Math.atan2(_left.y, _up.y);
 
     _vRel.copy(ac.vel).sub(_wind);
     _vBody.copy(_vRel).applyQuaternion(_invQ);
@@ -118,7 +123,7 @@ export function createPhysicsEngine(world, hooks) {
     _force.addScaledVector(_fwd, thrustMag);
     const normalForce = _force.dot(_up) + GRAV * ac.mass * _up.y;
 
-    // Landing gear spring/damper — FIX: angVel dikonversi ke world space sebelum cross product
+    // Landing gear spring/damper (world-space omega x r)
     let gearContacts = 0, totalGearNormal = 0, gearNormalDotUp = 0;
     if (ac.gearDeploy > 0.45 && !ac.overWater) {
       const kSpring = ac.mass * 16.5, cDamp = ac.mass * 5.6;
@@ -157,13 +162,12 @@ export function createPhysicsEngine(world, hooks) {
         ac.vel.x *= Math.exp(-8 * dt); ac.vel.z *= Math.exp(-8 * dt);
       }
       _force.addScaledVector(_left, -Math.sign(vLatG) * Math.min(Math.abs(vLatG) * ac.mass * 9, totalGearNormal * (ac.onRunway ? 0.95 : 0.55)));
-      const steerCmd = ac.easyMode ? clamp(input.yaw + input.roll * 0.7, -1, 1) : input.yaw;
+      const steerCmd = ac.easyMode ? clamp(input.yaw + input.roll * 0.9, -1, 1) : input.yaw;
       if (Math.abs(vFwdG) > 0.5) {
         const steerRate = clamp(Math.abs(vFwdG) / 14, 0, 1) * (1 - clamp(Math.abs(vFwdG) / 95, 0, 0.65));
         const revSign = vFwdG >= 0 ? 1 : -1;
         ac.angVel.y += (-steerCmd * revSign * steerRate * 1.4 - ac.angVel.y * 3.8) * dt * 3.2;
       }
-      // Jangan menahan hidung terlalu keras saat pilot sengaja menarik rotasi takeoff
       const pitchHoldDamp = Math.abs(input.pitch) > 0.1 ? 0.6 : 2.8;
       ac.angVel.x *= Math.exp(-pitchHoldDamp * dt);
       ac.angVel.z *= Math.exp(-4.5 * dt);
@@ -177,8 +181,8 @@ export function createPhysicsEngine(world, hooks) {
     }
 
     if (ac.onGround && !ac.prevOnGround && !ac.crashed && ac.spawnGrace <= 0) {
-      const pitchDeg = Math.asin(clamp(_fwd.y, -1, 1)) * 57.2957795;
-      const rollDeg = Math.atan2(_left.y, _up.y) * 57.2957795;
+      const pitchDeg = curPitch * 57.2957795;
+      const rollDeg = curRoll * 57.2957795;
       const vsiFpm = Math.round(ac.vel.y * 196.8504), absVsi = Math.abs(vsiFpm);
       if (ac.gearDeploy < 0.6) { hooks.onCrash('GEAR-UP CRASH', 'Press G to lower landing gear'); return; }
       if (Math.abs(rollDeg) > 25 || pitchDeg < -12 || pitchDeg > 28) { hooks.onCrash('CRASH — BAD ATTITUDE', `Bank ${Math.round(rollDeg)}° · Pitch ${Math.round(pitchDeg)}°`); return; }
@@ -197,19 +201,64 @@ export function createPhysicsEngine(world, hooks) {
     ac.vsiFpm = ac.vel.y * 196.8504;
     ac.gForce = clamp((normalForce + gearNormalDotUp) / (ac.mass * GRAV), -4.5, 11.5);
 
-    // Flight control system
+    // ============================================================
+    //  FLIGHT CONTROL SYSTEM
+    //  - EASY MODE: War Thunder-style Virtual Instructor (Belok, bukan Roll!)
+    //  - SIM MODE:  Kontrol manual penuh (A/D roll, W/S pitch, Q/E yaw)
+    // ============================================================
+    const levelCL = (ac.mass * GRAV) / Math.max(qDyn * ac.wingArea * ge, 1);
+    const trimAlphaRad = (ac.easyMode && !ac.onGround && airspeed > 45)
+      ? clamp(((levelCL - cl0) / Math.max(clSlope, 0.02)) * 0.01745329, -0.04, 0.24)
+      : 0;
+
     let cmdPitch = input.pitch, cmdRoll = input.roll, cmdYaw = input.yaw;
+
     if (ac.easyMode) {
       if (ac.onGround) {
+        // Saat di landasan: stick kanan/kiri belok roda, tarik atas rotasi takeoff
         if (input.pitch < 0) cmdPitch = input.pitch * 0.5;
         cmdRoll = 0;
+        director.heading = curHeading;
+        director.pitch = Math.max(0, curPitch);
       } else {
-        const gLimit = 7.8;
-        const gMargin = clamp((gLimit - Math.max(0, ac.gForce)) / 1.4, 0.22, 1);
-        cmdPitch *= gMargin;
-        cmdYaw = clamp(input.yaw - beta * 0.55, -1, 1);
+        // Stick kanan/kiri mengarahkan target heading ke kanan/kiri (lead ±39°)
+        // Begitu dilepas (input.roll = 0), target kembali lurus & sayap otomatis rata!
+        const leadYaw = input.roll * 0.68;
+        director.heading = wrapAngle(curHeading + leadYaw);
 
-        // FIX: Proteksi AoA hanya membatasi pitch saat mendekati stall (20°–29°), bukan di 1°!
+        // Stick atas/bawah mengatur sudut climb/dive target (±73°); saat dilepas sudut ditahan
+        director.pitch = clamp(director.pitch + input.pitch * 1.05 * dt, -1.28, 1.28);
+
+        // Proyeksikan arah target ke body frame (+X=kiri, +Y=atas, +Z=depan)
+        const cp = Math.cos(director.pitch);
+        _tgtDir.set(
+          -Math.sin(director.heading) * cp,
+          Math.sin(director.pitch),
+          Math.cos(director.heading) * cp
+        );
+        _tBody.copy(_tgtDir).applyQuaternion(_invQ);
+
+        // 1) Bank otomatis sesuai input belok (60° di kecepatan rendah, 76° di kecepatan tinggi)
+        const maxBank = 0.95 + (1.32 - 0.95) * smoothstep(55, 130, airspeed);
+        const targetBank = input.roll * maxBank;
+        const rollErr = targetBank - curRoll;
+        cmdRoll = clamp(rollErr * 2.6 - ac.angVel.z * 0.48, -1, 1);
+
+        // 2) Pitch otomatis: mengejar target di body frame + kompensasi trim lurus
+        const levelTrimWeight = Math.max(0, Math.cos(curRoll));
+        const bodyPitchErr = Math.atan2(_tBody.y, Math.max(0.2, _tBody.z)) + trimAlphaRad * levelTrimWeight;
+        cmdPitch = clamp(bodyPitchErr * 2.8 + ac.angVel.x * 0.65, -1, 1);
+
+        // 3) Rudder otomatis terkoordinasi + tetap menghormati tombol Q/E manual
+        const bodyYawErr = Math.atan2(-_tBody.x, Math.max(0.25, _tBody.z));
+        const instructorYaw = clamp(bodyYawErr * 0.85 - beta * 0.85 + ac.angVel.y * 0.45, -1, 1);
+        cmdYaw = clamp(instructorYaw + input.yaw * 0.85, -1, 1);
+
+        // Pembatas G-load & proteksi AoA (hanya aktif mendekati stall 20°–29°)
+        const gLimit = 7.8;
+        const gMargin = clamp((gLimit - Math.max(0, ac.gForce)) / 1.4, 0.25, 1);
+        if (cmdPitch > 0) cmdPitch *= gMargin;
+
         if (absAlpha > 18) {
           const protect = smoothstep(20, 29, absAlpha);
           const maxUp = 1.0 - protect * 1.38;
@@ -222,16 +271,11 @@ export function createPhysicsEngine(world, hooks) {
     }
 
     const machControl = mach < 0.82 ? 1 : mach < 1.15 ? 1 - smoothstep(0.82, 1.15, mach) * 0.18 : 0.82;
-    const surfaceRate = ac.easyMode ? 6.5 : 5.0;
+    const surfaceRate = ac.easyMode ? 7.5 : 5.0;
     const surfaceBlend = 1 - Math.exp(-surfaceRate * dt);
     const controlEffectiveness = machControl * (1 - smoothstep(stallDeg - 1, stallDeg + 15, absAlpha) * 0.55);
 
-    // Auto-trim lembut di Easy Mode supaya hidung tidak terus turun saat stick dilepas
-    const levelCL = (ac.mass * GRAV) / Math.max(qDyn * ac.wingArea * ge, 1);
-    const trimAlphaRad = (ac.easyMode && !ac.onGround && airspeed > 55)
-      ? clamp(((levelCL - cl0) / Math.max(clSlope, 0.02)) * 0.01745329, -0.04, 0.22)
-      : 0;
-    const alphaErr = alpha - trimAlphaRad;
+    const alphaErr = alpha - (ac.easyMode ? trimAlphaRad * Math.max(0, Math.cos(curRoll)) : 0);
 
     ac.elevator += (cmdPitch * 0.40 - ac.elevator) * surfaceBlend;
     ac.aileron  += (cmdRoll  * 0.34 - ac.aileron)  * surfaceBlend;
@@ -247,7 +291,6 @@ export function createPhysicsEngine(world, hooks) {
     const yawRateHat   = ac.angVel.y * span / (2 * speedForRates);
     const rollRateHat  = ac.angVel.z * span / (2 * speedForRates);
 
-    // x=pitch (+hidung turun), y=yaw (+kiri), z=roll (+kanan); adverse yaw bertanda +aileron
     const pitchMomentCoeff = (-0.78 * ac.elevator + 0.28 * alphaErr - 8.0 * pitchRateHat) * controlEffectiveness;
     const yawMomentCoeff   = (-0.18 * ac.rudder   + 0.55 * beta     - 3.2 * yawRateHat + ac.aileron * 0.025) * controlEffectiveness;
     const rollMomentCoeff  = ( 0.16 * ac.aileron  + 0.08 * beta     - 0.44 * rollRateHat) * controlEffectiveness;
@@ -271,15 +314,6 @@ export function createPhysicsEngine(world, hooks) {
       ac.quat.multiply(_dq).normalize();
     }
     if (ac.pos.y > MAX_ALT) { ac.pos.y = MAX_ALT; if (ac.vel.y > 0) ac.vel.y = 0; }
-
-    // FIX: Director HUD ikut mengikuti arah pesawat secara halus
-    if (ac.easyMode && !ac.onGround && airspeed > 15) {
-      const fHeading = Math.atan2(-_fwd.x, _fwd.z);
-      const fPitch = Math.asin(clamp(_fwd.y, -1, 1));
-      const dBlend = 1 - Math.exp(-4.0 * dt);
-      director.heading += wrapAngle(fHeading - director.heading) * dBlend;
-      director.pitch += (fPitch - director.pitch) * dBlend;
-    }
 
     if (mach >= 1.0 && !ac.soundBroken) {
       ac.soundBroken = true; ac.shake = Math.max(ac.shake, 0.55);
