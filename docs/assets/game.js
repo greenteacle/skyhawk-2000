@@ -191,7 +191,8 @@ function resetAircraft(minimalInit = false) {
   const apt = world.getAirports()[0];
   ac.crashed = false; ac.stall = false; ac.lowAlt = false; ac.shake = 0; ac.buffet = 0; ac.soundBroken = false;
   ac.angVel.set(0, 0, 0); ac.quat.identity(); ac.prevQuat.identity(); ac.renderQuat.identity();
-  ac.elevator = ac.aileron = ac.rudder = ac.engineSpool = 0;
+  ac.elevator = ac.aileron = ac.rudder = 0;
+  ac.engineSpool = gameState === 'menu' ? 0.15 : (ac.spawnMode === 'air' ? 0.68 : 0);
   ac.gForce = 1; ac.alpha = 0; ac.beta = 0; ac.airbrake = false; ac.airbrakeDeploy = 0; ac.brakeHold = false;
   ac.spawnGrace = 0.65;
   bannerEl.className = ''; bannerTimer = 0;
