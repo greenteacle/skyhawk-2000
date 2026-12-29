@@ -174,7 +174,7 @@ function syncUIButtons() {
   dMode.textContent = mMode.textContent = ac.easyMode ? 'EASY' : 'SIM';
   dMode.classList.toggle('active', ac.easyMode); dMode.classList.toggle('sim', !ac.easyMode);
   mMode.classList.toggle('active', ac.easyMode); mMode.classList.toggle('sim', !ac.easyMode);
-  document.getElementById('stickLabel').textContent = ac.easyMode ? 'PITCH / ROLL · ASSIST' : 'PITCH / ROLL';
+  document.getElementById('stickLabel').textContent = ac.easyMode ? 'BELOK / NAIK-TURUN' : 'PITCH / ROLL';
   document.getElementById('btnSpawn').textContent = ac.spawnMode === 'rwy' ? 'AIR' : 'RWY';
   document.getElementById('btnSound').classList.toggle('active', audio.isEnabled());
   inputCtrl.syncThrottleUI(); syncMenuButtons();
@@ -207,7 +207,11 @@ function resetAircraft(minimalInit = false) {
     ac.vel.set(0, 0, 155); ac.throttle = 0.68;
     ac.gear = false; ac.gearDeploy = 0; ac.flapsIdx = 0; ac.flapsDeploy = 0;
     ac.onGround = ac.prevOnGround = ac.onRunway = false;
-    showBanner('SU-33 AIRBORNE', 'W/S Pitch · A/D Roll · Q/E Yaw · X Ganti Mode', 'sonic', 2.6);
+    showBanner(
+      ac.easyMode ? 'SU-33 AIRBORNE · TURN ASSIST' : 'SU-33 AIRBORNE · SIM MANUAL',
+      ac.easyMode ? 'A/D / Stick: Belok · W/S: Naik/Turun · X: Mode SIM' : 'A/D: Roll · W/S: Pitch · Q/E: Yaw · X: Mode EASY',
+      'sonic', 2.6
+    );
   }
   syncDirectorToAircraft(director, ac);
   ac.prevPos.copy(ac.pos); ac.renderPos.copy(ac.pos);
