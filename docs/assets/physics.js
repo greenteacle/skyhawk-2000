@@ -14,6 +14,7 @@ export function createPhysicsEngine(world, hooks) {
   const _wWorld = new THREE.Vector3(), _wLocal = new THREE.Vector3(), _wAngVel = new THREE.Vector3(), _gNorm = new THREE.Vector3();
   const _fLocal = new THREE.Vector3(), _torque = new THREE.Vector3(), _wind = new THREE.Vector3();
   const _tgtDir = new THREE.Vector3(), _tBody = new THREE.Vector3();
+  const _worldUp = new THREE.Vector3(0, 1, 0), _horizLeft = new THREE.Vector3(), _wDesired = new THREE.Vector3();
   let simTime = 0;
 
   function groundHeightAt(x, z) {
@@ -216,100 +217,106 @@ export function createPhysicsEngine(world, hooks) {
 
     // ============================================================
     //  FLIGHT CONTROL SYSTEM
-    //  - EASY MODE: War Thunder-style Virtual Instructor (Belok, bukan Roll!)
-    //  - SIM MODE:  Kontrol manual penuh (A/D roll, W/S pitch, Q/E yaw)
+    //  - EASY MODE: Direct, responsive world-frame controls
+    //  - SIM MODE:  Full manual aerodynamic simulation
     // ============================================================
-    const levelCL = (ac.mass * GRAV) / Math.max(qDyn * ac.wingArea * ge, 1);
-    const trimAlphaRad = (ac.easyMode && !ac.onGround && airspeed > 45)
-      ? clamp(((levelCL - cl0) / Math.max(clSlope, 0.02)) * 0.01745329, -0.04, 0.24)
-      : 0;
+    const flightPathPitch = airspeed > 12 ? Math.asin(clamp(_vDir.y, -1, 1)) : curPitch;
 
-    let cmdPitch = input.pitch, cmdRoll = input.roll, cmdYaw = input.yaw;
+    if (ac.easyMode && !ac.onGround) {
+      const speedFactor = 0.58 + 0.42 * smoothstep(45, 130, airspeed);
+      const maxTurnRate = 1.10 * speedFactor;
+      const maxPitchRate = 1.15 * speedFactor;
+      const maxBank = 0.95 + (1.28 - 0.95) * smoothstep(55, 130, airspeed);
 
-    if (ac.easyMode) {
-      if (ac.onGround) {
-        // Saat di landasan: stick kanan/kiri belok roda, tarik atas rotasi takeoff
-        if (input.pitch < 0) cmdPitch = input.pitch * 0.5;
-        cmdRoll = 0;
-        director.heading = curHeading;
-        director.pitch = Math.max(0, curPitch);
+      // World-up yaw: positive roll input turns right.
+      const turnRateWorld = -(input.roll * maxTurnRate + input.yaw * 0.65);
+
+      // Keep pitch input on the aircraft's horizontal lateral axis.
+      _horizLeft.crossVectors(_worldUp, _fwd);
+      if (_horizLeft.lengthSq() > 1e-4) _horizLeft.normalize();
+      else _horizLeft.copy(_left);
+
+      let pitchRateWorld;
+      if (Math.abs(input.pitch) >= 0.02) {
+        pitchRateWorld = -input.pitch * maxPitchRate;
+        if (curPitch > 1.28 && pitchRateWorld < 0) pitchRateWorld *= Math.max(0, (1.36 - curPitch) / 0.08);
+        if (curPitch < -1.28 && pitchRateWorld > 0) pitchRateWorld *= Math.max(0, (1.36 + curPitch) / 0.08);
+        director.pitch = curPitch;
       } else {
-        const leadYaw = input.roll * 0.68;
-        director.heading = wrapAngle(curHeading + leadYaw);
-        director.pitch = clamp(director.pitch + input.pitch * 1.05 * dt, -1.28, 1.28);
+        const holdErr = clamp(director.pitch - flightPathPitch, -0.35, 0.35);
+        pitchRateWorld = -holdErr * 2.4;
+      }
+      director.heading = curHeading;
 
-        const flightPathPitch = airspeed > 12 ? Math.asin(clamp(_vDir.y, -1, 1)) : curPitch;
-        const bankBlend = smoothstep(0.2, 0.9, Math.abs(Math.sin(curRoll)));
-        const turnAltAssist = bankBlend * clamp((director.pitch - flightPathPitch) * 0.65, -0.22, 0.30);
-        const effTargetPitch = clamp(director.pitch + turnAltAssist, -1.3, 1.3);
+      // Bank follows the turn input and returns promptly to wings-level on release.
+      const targetBank = input.roll * maxBank;
+      const rollRateWorld = clamp((targetBank - curRoll) * 6.8, -3.8, 3.8);
 
-        const cp = Math.cos(effTargetPitch);
-        _tgtDir.set(-Math.sin(director.heading) * cp, Math.sin(effTargetPitch), Math.cos(director.heading) * cp);
-        _tBody.copy(_tgtDir).applyQuaternion(_invQ);
+      _wDesired.set(0, turnRateWorld, 0)
+        .addScaledVector(_horizLeft, pitchRateWorld)
+        .addScaledVector(_fwd, rollRateWorld)
+        .applyQuaternion(_invQ);
 
-        const maxBank = 0.95 + (1.32 - 0.95) * smoothstep(55, 130, airspeed);
-        const targetBank = input.roll * maxBank;
-        cmdRoll = clamp((targetBank - curRoll) * 2.6 - ac.angVel.z * 0.48, -1, 1);
+      const rateBlend = 1 - Math.exp(-16 * dt);
+      ac.angVel.lerp(_wDesired, rateBlend);
 
-        const levelPathErr = (director.pitch - flightPathPitch) + (trimAlphaRad - alpha) * 0.35;
-        const bodyPitchErr = Math.atan2(_tBody.y, Math.max(0.2, _tBody.z));
-        const pitchErr = levelPathErr * (1 - bankBlend) + bodyPitchErr * bankBlend;
-        cmdPitch = clamp(pitchErr * 2.8 + ac.angVel.x * 0.72, -1, 1);
-
-        // 3) Rudder otomatis terkoordinasi + tetap menghormati tombol Q/E manual
-        const bodyYawErr = Math.atan2(-_tBody.x, Math.max(0.25, _tBody.z));
-        const instructorYaw = clamp(bodyYawErr * 0.85 - beta * 0.85 + ac.angVel.y * 0.45, -1, 1);
-        cmdYaw = clamp(instructorYaw + input.yaw * 0.85, -1, 1);
-
-        // Pembatas G-load & proteksi AoA (hanya aktif mendekati stall 20°–29°)
-        const gLimit = 7.8;
-        const gMargin = clamp((gLimit - Math.max(0, ac.gForce)) / 1.4, 0.25, 1);
-        if (cmdPitch > 0) cmdPitch *= gMargin;
-
-        if (absAlpha > 18) {
-          const protect = smoothstep(20, 29, absAlpha);
-          const maxUp = 1.0 - protect * 1.38;
-          const maxDn = -1.0 + protect * 1.38;
-          if (alphaDeg > 0) cmdPitch = Math.min(cmdPitch, maxUp);
-          else cmdPitch = Math.max(cmdPitch, maxDn);
-          cmdRoll *= 1 - protect * 0.20;
+      // Reduce lateral skid without changing speed or the aerodynamic force model.
+      if (vMag > 35 && Math.abs(beta) < 1.2) {
+        const grip = smoothstep(35, 95, airspeed) * (ac.stall ? 0.15 : 1.0);
+        _vBody.x *= Math.exp(-4.2 * grip * dt);
+        const newSpeed = _vBody.length();
+        if (newSpeed > 1e-3) {
+          _vBody.multiplyScalar(vMag / newSpeed);
+          ac.vel.copy(_vBody).applyQuaternion(ac.quat).add(_wind);
         }
       }
+
+      const sBlend = 1 - Math.exp(-12 * dt);
+      ac.elevator += (clamp(input.pitch, -1, 1) * 0.40 - ac.elevator) * sBlend;
+      ac.aileron  += (clamp(input.roll, -1, 1) * 0.34 - ac.aileron) * sBlend;
+      ac.rudder   += (clamp(input.yaw + input.roll * 0.45, -1, 1) * 0.32 - ac.rudder) * sBlend;
+    } else {
+      // SIM mode, or EASY mode while still on the runway.
+      const cmdPitch = (ac.easyMode && ac.onGround && input.pitch < 0) ? input.pitch * 0.5 : input.pitch;
+      const cmdRoll = (ac.easyMode && ac.onGround) ? 0 : input.roll;
+      const cmdYaw = input.yaw;
+
+      const machControl = mach < 0.82 ? 1 : mach < 1.15 ? 1 - smoothstep(0.82, 1.15, mach) * 0.18 : 0.82;
+      const surfaceBlend = 1 - Math.exp(-(ac.easyMode ? 8.5 : 5.0) * dt);
+      const controlEffectiveness = machControl * (1 - smoothstep(stallDeg - 1, stallDeg + 15, absAlpha) * 0.55);
+
+      ac.elevator += (cmdPitch * 0.40 - ac.elevator) * surfaceBlend;
+      ac.aileron  += (cmdRoll  * 0.34 - ac.aileron)  * surfaceBlend;
+      ac.rudder   += (cmdYaw   * 0.32 - ac.rudder)   * surfaceBlend;
+
+      const inertiaPitch = AIRFRAME_INERTIA.pitch;
+      const inertiaYaw   = AIRFRAME_INERTIA.yaw;
+      const inertiaRoll  = AIRFRAME_INERTIA.roll;
+      const span = AIRFRAME_GEOMETRY.span;
+
+      const speedForRates = Math.max(airspeed, 35);
+      const pitchRateHat = ac.angVel.x * ac.chord / (2 * speedForRates);
+      const yawRateHat   = ac.angVel.y * span / (2 * speedForRates);
+      const rollRateHat  = ac.angVel.z * span / (2 * speedForRates);
+
+      const pitchMomentCoeff = (-0.78 * ac.elevator + 0.28 * alpha - 8.0 * pitchRateHat) * controlEffectiveness;
+      const yawMomentCoeff   = (-0.18 * ac.rudder   + 0.55 * beta  - 3.2 * yawRateHat + ac.aileron * 0.025) * controlEffectiveness;
+      const rollMomentCoeff  = ( 0.16 * ac.aileron  + 0.08 * beta  - 0.44 * rollRateHat) * controlEffectiveness;
+
+      const pitchMoment = qDyn * ac.wingArea * ac.chord * pitchMomentCoeff;
+      const yawMoment   = qDyn * ac.wingArea * span     * yawMomentCoeff;
+      const rollMoment  = qDyn * ac.wingArea * span     * rollMomentCoeff;
+
+      const p = ac.angVel.x, q = ac.angVel.y, r = ac.angVel.z;
+      ac.angVel.x += (pitchMoment - (inertiaRoll - inertiaYaw) * q * r) / inertiaPitch * dt;
+      ac.angVel.y += (yawMoment   - (inertiaPitch - inertiaRoll) * r * p) / inertiaYaw * dt;
+      ac.angVel.z += (rollMoment  - (inertiaYaw - inertiaPitch) * p * q) / inertiaRoll * dt;
+
+      if (ac.onGround) {
+        director.heading = curHeading;
+        director.pitch = Math.max(0, curPitch);
+      }
     }
-
-    const machControl = mach < 0.82 ? 1 : mach < 1.15 ? 1 - smoothstep(0.82, 1.15, mach) * 0.18 : 0.82;
-    const surfaceRate = ac.easyMode ? 7.5 : 5.0;
-    const surfaceBlend = 1 - Math.exp(-surfaceRate * dt);
-    const controlEffectiveness = machControl * (1 - smoothstep(stallDeg - 1, stallDeg + 15, absAlpha) * 0.55);
-
-    const alphaErr = alpha - (ac.easyMode ? trimAlphaRad * Math.max(0, Math.cos(curRoll)) : 0);
-
-    ac.elevator += (cmdPitch * 0.40 - ac.elevator) * surfaceBlend;
-    ac.aileron  += (cmdRoll  * 0.34 - ac.aileron)  * surfaceBlend;
-    ac.rudder   += (cmdYaw   * 0.32 - ac.rudder)   * surfaceBlend;
-
-    const inertiaPitch = AIRFRAME_INERTIA.pitch;
-    const inertiaYaw   = AIRFRAME_INERTIA.yaw;
-    const inertiaRoll  = AIRFRAME_INERTIA.roll;
-    const span = AIRFRAME_GEOMETRY.span;
-
-    const speedForRates = Math.max(airspeed, 35);
-    const pitchRateHat = ac.angVel.x * ac.chord / (2 * speedForRates);
-    const yawRateHat   = ac.angVel.y * span / (2 * speedForRates);
-    const rollRateHat  = ac.angVel.z * span / (2 * speedForRates);
-
-    const pitchMomentCoeff = (-0.78 * ac.elevator + 0.28 * alphaErr - 8.0 * pitchRateHat) * controlEffectiveness;
-    const yawMomentCoeff   = (-0.18 * ac.rudder   + 0.55 * beta     - 3.2 * yawRateHat + ac.aileron * 0.025) * controlEffectiveness;
-    const rollMomentCoeff  = ( 0.16 * ac.aileron  + 0.08 * beta     - 0.44 * rollRateHat) * controlEffectiveness;
-
-    const pitchMoment = qDyn * ac.wingArea * ac.chord * pitchMomentCoeff;
-    const yawMoment   = qDyn * ac.wingArea * span     * yawMomentCoeff;
-    const rollMoment  = qDyn * ac.wingArea * span     * rollMomentCoeff;
-
-    const p = ac.angVel.x, q = ac.angVel.y, r = ac.angVel.z;
-    ac.angVel.x += (pitchMoment - (inertiaRoll - inertiaYaw) * q * r) / inertiaPitch * dt;
-    ac.angVel.y += (yawMoment   - (inertiaPitch - inertiaRoll) * r * p) / inertiaYaw * dt;
-    ac.angVel.z += (rollMoment  - (inertiaYaw - inertiaPitch) * p * q) / inertiaRoll * dt;
 
     ac.angVel.x = clamp(ac.angVel.x, -2.8, 2.8);
     ac.angVel.y = clamp(ac.angVel.y, -1.9, 1.9);
