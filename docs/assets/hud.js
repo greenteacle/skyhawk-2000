@@ -121,29 +121,16 @@ export function createHud(world) {
       }
     }
 
-    // Easy-mode reticle
-    if (ac.easyMode && !ac.crashed && !ac.onGround) {
-      const cp = Math.cos(director.pitch);
-      _retWorld.set(
-        ac.renderPos.x - Math.sin(director.heading) * cp * 600,
-        ac.renderPos.y + Math.sin(director.pitch) * 600,
-        ac.renderPos.z + Math.cos(director.heading) * cp * 600
-      );
-      const tgt = projectToHud(_retWorld, camera);
-      if (tgt) {
-        const tx = clamp(tgt.x, 38, HUD_W - 38), ty = clamp(tgt.y, 92, HUD_H - 145);
-        if (fpmPt && Math.hypot(tx - fpmPt.x, ty - fpmPt.y) > 22) {
-          ctx.save(); ctx.setLineDash([4, 4]); ctx.strokeStyle = 'rgba(0,255,120,0.45)'; ctx.lineWidth = 1.2;
-          ctx.beginPath(); ctx.moveTo(fpmPt.x, fpmPt.y); ctx.lineTo(tx, ty); ctx.stroke(); ctx.restore();
-        }
-        const steering = Math.abs(input.roll) > 0.05 || Math.abs(input.pitch) > 0.05;
-        const r = steering ? 17 : 14;
-        ctx.strokeStyle = steering ? '#9cffb4' : '#00ff66'; ctx.lineWidth = steering ? 2.4 : 1.9;
-        ctx.beginPath(); ctx.arc(tx, ty, r, 0, Math.PI * 2); ctx.stroke();
+    // Center nose reference (no chasing green reticle)
+    if (!ac.crashed) {
+      const nosePt = projectToHud(_retWorld.copy(ac.renderPos).addScaledVector(_hfwd, 300), camera);
+      if (nosePt && nosePt.x > 16 && nosePt.x < HUD_W - 16 && nosePt.y > 16 && nosePt.y < HUD_H - 16) {
+        ctx.strokeStyle = 'rgba(130,255,165,0.55)'; ctx.lineWidth = 1.4;
         ctx.beginPath();
-        ctx.moveTo(tx - r - 7, ty); ctx.lineTo(tx - r + 3, ty); ctx.moveTo(tx + r - 3, ty); ctx.lineTo(tx + r + 7, ty);
-        ctx.moveTo(tx, ty - r - 7); ctx.lineTo(tx, ty - r + 3); ctx.moveTo(tx, ty + r - 3); ctx.lineTo(tx, ty + r + 7); ctx.stroke();
-        ctx.fillStyle = '#00ff66'; ctx.beginPath(); ctx.arc(tx, ty, 2.2, 0, Math.PI * 2); ctx.fill();
+        ctx.moveTo(nosePt.x - 8, nosePt.y); ctx.lineTo(nosePt.x - 3, nosePt.y);
+        ctx.moveTo(nosePt.x + 3, nosePt.y); ctx.lineTo(nosePt.x + 8, nosePt.y);
+        ctx.moveTo(nosePt.x, nosePt.y - 4); ctx.lineTo(nosePt.x, nosePt.y + 4);
+        ctx.stroke();
       }
     }
 
