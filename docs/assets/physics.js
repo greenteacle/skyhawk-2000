@@ -2,7 +2,7 @@ import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.m
 import {
   GRAV, RHO0, SEA_LEVEL, MAX_ALT, WHEEL_DROP, RUNWAY_Y_OFF,
   AIRFRAME_GEOMETRY, AIRFRAME_INERTIA, GEAR_PTS,
-  clamp, wrapAngle, smoothstep
+  clamp, smoothstep
 } from './config.js';
 import { atmosphere } from './atmosphere.js';
 
@@ -13,9 +13,9 @@ export function createPhysicsEngine(world, hooks) {
   const _axis = new THREE.Vector3(), _dq = new THREE.Quaternion(), _tmp = new THREE.Vector3();
   const _wWorld = new THREE.Vector3(), _wLocal = new THREE.Vector3(), _wAngVel = new THREE.Vector3(), _gNorm = new THREE.Vector3();
   const _fLocal = new THREE.Vector3(), _torque = new THREE.Vector3(), _wind = new THREE.Vector3();
-  const _tgtDir = new THREE.Vector3(), _tBody = new THREE.Vector3();
   const _worldUp = new THREE.Vector3(0, 1, 0), _horizLeft = new THREE.Vector3(), _wDesired = new THREE.Vector3();
   let simTime = 0;
+  let stallBlend = 0;
 
   function groundHeightAt(x, z) {
     const h = world.heightAt(x, z);
@@ -26,7 +26,7 @@ export function createPhysicsEngine(world, hooks) {
     simTime += dt;
     if (ac.spawnGrace > 0) ac.spawnGrace = Math.max(0, ac.spawnGrace - dt);
     ac.prevPos.copy(ac.pos); ac.prevQuat.copy(ac.quat);
-    if (ac.crashed) { ac.vel.multiplyScalar(Math.exp(-5 * dt)); ac.angVel.multiplyScalar(Math.exp(-8 * dt)); return; }
+    if (ac.crashed) { stallBlend = 0; ac.vel.multiplyScalar(Math.exp(-5 * dt)); ac.angVel.multiplyScalar(Math.exp(-8 * dt)); return; }
 
     ac.gearDeploy += ((ac.gear ? 1 : 0) - ac.gearDeploy) * Math.min(1, dt * 3.8);
     ac.flapsDeploy += ((ac.flapsIdx * 0.5) - ac.flapsDeploy) * Math.min(1, dt * 3.2);
@@ -68,24 +68,33 @@ export function createPhysicsEngine(world, hooks) {
     pg = clamp(pg, 0.78, 1.36);
 
     const alphaDeg = alpha * 57.2957795;
-    // Su-33 canards and vortex lift support a higher maneuver AoA.
-    const stallDeg = (ac.easyMode ? 30 : 25) + ac.flapsDeploy * 4.5;
+    const absAlpha = Math.abs(alphaDeg), alphaSign = Math.sign(alphaDeg) || 1;
+
+    // Stall hysteresis: EASY 30° masuk / 26° keluar, SIM 25° masuk / 21° keluar (+ flap)
+    const stallEnterDeg = (ac.easyMode ? 30 : 25) + ac.flapsDeploy * 4.5;
+    const stallExitDeg = stallEnterDeg - 4.0;
+    if (vMag <= 18) ac.stall = false;
+    else if (ac.stall) ac.stall = absAlpha > stallExitDeg;
+    else ac.stall = absAlpha > stallEnterDeg;
+
+    // Transisi drag & recovery bias yang halus agar tidak melompat di ambang stall
+    const stallTarget = ac.stall ? 1 : 0;
+    stallBlend += (stallTarget - stallBlend) * (1 - Math.exp(-(stallTarget ? 10 : 5) * dt));
+
     const cl0 = 0.12 + ac.flapsDeploy * 0.58;
     const clSlope = 0.084 * pg;
-    ac.stall = vMag > 18 && Math.abs(alphaDeg) > stallDeg;
 
-    const aoaBuffet = smoothstep(stallDeg - 7, stallDeg + 2, Math.abs(alphaDeg));
+    const aoaBuffet = smoothstep(stallEnterDeg - 7, stallEnterDeg + 1, absAlpha);
     const transonicBuffet = smoothstep(0.88, 0.99, mach) * (1 - smoothstep(1.08, 1.2, mach)) * 0.42;
     const buffetTarget = vMag > 55 ? Math.max(aoaBuffet, transonicBuffet) : 0;
     ac.buffet += (buffetTarget - ac.buffet) * (1 - Math.exp(-dt * 6));
 
-    const absAlpha = Math.abs(alphaDeg), alphaSign = Math.sign(alphaDeg) || 1;
-    const clPeak = clamp(cl0 + clSlope * stallDeg, 0.25, 2.05);
+    const clPeak = clamp(cl0 + clSlope * stallEnterDeg, 0.25, 2.05);
     let CL;
-    if (absAlpha <= stallDeg) CL = cl0 + clSlope * alphaDeg;
+    if (absAlpha <= stallEnterDeg) CL = cl0 + clSlope * alphaDeg;
     else {
-      const postStall = absAlpha - stallDeg;
-      CL = alphaSign * (0.30 + (clPeak - 0.30) * Math.exp(-postStall * 0.075));
+      const postStall = absAlpha - stallEnterDeg;
+      CL = alphaSign * (0.35 + (clPeak - 0.35) * Math.exp(-postStall * 0.068));
     }
     CL = clamp(CL, -1.5, 2.05);
 
@@ -100,7 +109,7 @@ export function createPhysicsEngine(world, hooks) {
     const inducedDrag = (CL * CL) / (Math.PI * 4.5 * 0.88);
     const transonicDrag = waveDrag * (1 + Math.max(0, absAlpha - 8) * 0.012);
     const CD = 0.0145 + transonicDrag + inducedDrag + Math.abs(beta) * 0.28
-      + stallPlateDrag + (ac.stall ? 0.06 : 0)
+      + stallPlateDrag + stallBlend * 0.06
       + ac.gearDeploy * 0.025 + ac.flapsDeploy * 0.065 + ac.airbrakeDeploy * 0.10;
 
     const terrainH = groundHeightAt(ac.pos.x, ac.pos.z);
@@ -164,6 +173,7 @@ export function createPhysicsEngine(world, hooks) {
 
     ac.prevOnGround = ac.onGround; ac.onGround = gearContacts > 0;
     if (ac.onGround) {
+      stallBlend *= Math.exp(-8 * dt);
       const braking = ac.brakeHold || ac.airbrake;
       const muRoll = ac.onRunway ? (braking ? 0.65 : 0.015) : (braking ? 0.72 : 0.085);
       const vFwdG = ac.vel.dot(_fwd), vLatG = ac.vel.dot(_left);
@@ -243,18 +253,17 @@ export function createPhysicsEngine(world, hooks) {
         pitchRateWorld = -input.pitch * maxPitchRate;
         if (curPitch > 1.28 && pitchRateWorld < 0) pitchRateWorld *= Math.max(0, (1.36 - curPitch) / 0.08);
         if (curPitch < -1.28 && pitchRateWorld > 0) pitchRateWorld *= Math.max(0, (1.36 + curPitch) / 0.08);
-
-        // Smoothly limit pitch input as AoA approaches the safe maneuver envelope.
-        const maxSafeAoA = 20 + ac.flapsDeploy * 4;
-        if (pitchRateWorld < 0 && alphaDeg > maxSafeAoA - 6) {
-          pitchRateWorld *= 1 - smoothstep(maxSafeAoA - 6, maxSafeAoA + 2, alphaDeg);
-        } else if (pitchRateWorld > 0 && alphaDeg < -(maxSafeAoA - 6)) {
-          pitchRateWorld *= 1 - smoothstep(maxSafeAoA - 6, maxSafeAoA + 2, -alphaDeg);
-        }
         director.pitch = curPitch;
       } else {
         const holdErr = clamp(director.pitch - flightPathPitch, -0.35, 0.35);
         pitchRateWorld = -holdErr * 2.4;
+      }
+
+      // AoA guard applies to pitch input AND flight-path hold.
+      if (pitchRateWorld < 0 && alphaDeg > maxSafeAoA - 6) {
+        pitchRateWorld *= 1 - smoothstep(maxSafeAoA - 6, maxSafeAoA + 2, alphaDeg);
+      } else if (pitchRateWorld > 0 && alphaDeg < -(maxSafeAoA - 6)) {
+        pitchRateWorld *= 1 - smoothstep(maxSafeAoA - 6, maxSafeAoA + 2, -alphaDeg);
       }
       director.heading = curHeading;
 
@@ -289,15 +298,48 @@ export function createPhysicsEngine(world, hooks) {
       ac.elevator += (clamp(input.pitch, -1, 1) * 0.40 - ac.elevator) * sBlend;
       ac.aileron  += (clamp(input.roll, -1, 1) * 0.34 - ac.aileron) * sBlend;
       ac.rudder   += (clamp(input.yaw + input.roll * 0.45, -1, 1) * 0.32 - ac.rudder) * sBlend;
+2) {
+        _vRel.copy(ac.vel).sub(_wind);
+        _vBody.copy(_vRel).applyQuaternion(_invQ);
+        const curMag = _vBody.length();
+        const grip = smoothstep(35, 95, curMag) * (ac.stall ? 0.15 : 1.0);
+        _vBody.x *= Math.exp(-4.2 * grip * dt);
+        const newSpeed = _vBody.length();
+        if (newSpeed > 1e-3 && curMag > 1e-3) {
+          _vBody.multiplyScalar(curMag / newSpeed);
+          ac.vel.copy(_vBody).applyQuaternion(ac.quat).add(_wind);
+        }
+      }
+
+      const sBlend = 1 - Math.exp(-12 * dt);
+      ac.elevator += (clamp(input.pitch, -1, 1) * 0.40 - ac.elevator) * sBlend;
+      ac.aileron  += (clamp(input.roll, -1, 1) * 0.34 - ac.aileron) * sBlend;
+      ac.rudder   += (clamp(input.yaw + input.roll * 0.45, -1, 1) * 0.32 - ac.rudder) * sBlend;
     } else {
       // SIM mode, or EASY mode while still on the runway.
-      const cmdPitch = (ac.easyMode && ac.onGround && input.pitch < 0) ? input.pitch * 0.5 : input.pitch;
+      let cmdPitch = (ac.easyMode && ac.onGround && input.pitch < 0) ? input.pitch * 0.5 : input.pitch;
       const cmdRoll = (ac.easyMode && ac.onGround) ? 0 : input.roll;
       const cmdYaw = input.yaw;
 
+      // Directional AoA fade: reduce only commands that increase AoA.
+      if (!ac.onGround && vMag > 20) {
+        const simSafeAoA = 19 + ac.flapsDeploy * 4.0;
+        if (cmdPitch > 0 && alphaDeg > simSafeAoA - 5) {
+          const fade = smoothstep(simSafeAoA - 5, stallEnterDeg, alphaDeg);
+          cmdPitch *= 1 - fade * 0.72;
+        } else if (cmdPitch < 0 && alphaDeg < -(simSafeAoA - 5)) {
+          const fade = smoothstep(simSafeAoA - 5, stallEnterDeg, -alphaDeg);
+          cmdPitch *= 1 - fade * 0.72;
+        }
+        if (ac.stall) {
+          if (alphaDeg > 0 && cmdPitch > 0) cmdPitch *= 0.25;
+          else if (alphaDeg < 0 && cmdPitch < 0) cmdPitch *= 0.25;
+        }
+      }
+
       const machControl = mach < 0.82 ? 1 : mach < 1.15 ? 1 - smoothstep(0.82, 1.15, mach) * 0.18 : 0.82;
       const surfaceBlend = 1 - Math.exp(-(ac.easyMode ? 8.5 : 5.0) * dt);
-      const controlEffectiveness = machControl * (1 - smoothstep(stallDeg - 1, stallDeg + 15, absAlpha) * 0.55);
+      const controlEffectiveness = machControl * (1 - smoothstep(stallEnterDeg - 2, stallEnterDeg + 15, absAlpha) * 0.48);
 
       ac.elevator += (cmdPitch * 0.40 - ac.elevator) * surfaceBlend;
       ac.aileron  += (cmdRoll  * 0.34 - ac.aileron)  * surfaceBlend;
@@ -313,7 +355,8 @@ export function createPhysicsEngine(world, hooks) {
       const yawRateHat   = ac.angVel.y * span / (2 * speedForRates);
       const rollRateHat  = ac.angVel.z * span / (2 * speedForRates);
 
-      const pitchMomentCoeff = (-0.65 * ac.elevator + 0.55 * alpha - 8.5 * pitchRateHat) * controlEffectiveness;
+      const stallRecoverBias = stallBlend * alphaSign * 0.14;
+      const pitchMomentCoeff = (-0.58 * ac.elevator + 0.62 * alpha + stallRecoverBias - 8.5 * pitchRateHat) * controlEffectiveness;
       const yawMomentCoeff   = (-0.18 * ac.rudder   + 0.55 * beta  - 3.2 * yawRateHat + ac.aileron * 0.025) * controlEffectiveness;
       const rollMomentCoeff  = ( 0.16 * ac.aileron  + 0.08 * beta  - 0.44 * rollRateHat) * controlEffectiveness;
 
