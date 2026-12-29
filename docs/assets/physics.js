@@ -236,14 +236,20 @@ export function createPhysicsEngine(world, hooks) {
 
     if (ac.easyMode && !ac.onGround) {
       const speedFactor = 0.58 + 0.42 * smoothstep(45, 130, airspeed);
-      const maxTurnRate = 1.10 * speedFactor;
+      const maxSafeAoA = 20 + ac.flapsDeploy * 4.0;
+
+      // Full-envelope AoA protection for turns, yaw, pitch, and flight-path hold.
+      const aoaGuard = smoothstep(maxSafeAoA - 6, maxSafeAoA + 2, absAlpha);
+      const aoaSevere = smoothstep(maxSafeAoA + 1, stallEnterDeg, absAlpha);
+      const turnAoALimit = clamp(1 - aoaGuard * 0.55 - aoaSevere * 0.30, 0.18, 1);
+      const bankAoALimit = clamp(1 - aoaGuard * 0.35 - aoaSevere * 0.35, 0.35, 1);
+
+      const maxTurnRate = 1.10 * speedFactor * turnAoALimit;
       const maxPitchRate = 0.88 * speedFactor;
-      const maxBank = 0.95 + (1.28 - 0.95) * smoothstep(55, 130, airspeed);
+      const maxBank = (0.95 + (1.28 - 0.95) * smoothstep(55, 130, airspeed)) * bankAoALimit;
 
-      // World-up yaw: positive roll input turns right.
-      const turnRateWorld = -(input.roll * maxTurnRate + input.yaw * 0.65);
+      const turnRateWorld = -(input.roll * maxTurnRate + input.yaw * 0.65 * Math.max(0.35, turnAoALimit));
 
-      // Keep pitch input on the aircraft's horizontal lateral axis.
       _horizLeft.crossVectors(_worldUp, _fwd);
       if (_horizLeft.lengthSq() > 1e-4) _horizLeft.normalize();
       else _horizLeft.copy(_left);
@@ -259,7 +265,7 @@ export function createPhysicsEngine(world, hooks) {
         pitchRateWorld = -holdErr * 2.4;
       }
 
-      // AoA guard applies to pitch input AND flight-path hold.
+      // Apply the AoA limit to both pilot pitch input and flight-path hold.
       if (pitchRateWorld < 0 && alphaDeg > maxSafeAoA - 6) {
         pitchRateWorld *= 1 - smoothstep(maxSafeAoA - 6, maxSafeAoA + 2, alphaDeg);
       } else if (pitchRateWorld > 0 && alphaDeg < -(maxSafeAoA - 6)) {
@@ -267,7 +273,6 @@ export function createPhysicsEngine(world, hooks) {
       }
       director.heading = curHeading;
 
-      // Bank follows the turn input and returns promptly to wings-level on release.
       const targetBank = input.roll * maxBank;
       const rollRateWorld = clamp((targetBank - curRoll) * 6.8, -3.8, 3.8);
 
@@ -276,29 +281,18 @@ export function createPhysicsEngine(world, hooks) {
         .addScaledVector(_fwd, rollRateWorld)
         .applyQuaternion(_invQ);
 
+      // Active recovery rotates the nose toward the relative airflow.
+      if (ac.stall || aoaSevere > 0.01) {
+        const recStrength = ac.stall ? Math.max(0.55, aoaSevere) : aoaSevere;
+        _wDesired.x += alphaSign * recStrength * 0.72;
+        director.pitch += (flightPathPitch - director.pitch) * (1 - Math.exp(-6.0 * dt));
+      }
+
       const rateBlend = 1 - Math.exp(-16 * dt);
       ac.angVel.lerp(_wDesired, rateBlend);
 
-      // Rebuild body-relative velocity from the latest integrated velocity so
-      // thrust, gravity, drag, and lift are not overwritten by a stale vector.
+      // Recompute from the latest integrated velocity; preserve its speed magnitude.
       if (vMag > 35 && Math.abs(beta) < 1.2) {
-        _vRel.copy(ac.vel).sub(_wind);
-        _vBody.copy(_vRel).applyQuaternion(_invQ);
-        const curMag = _vBody.length();
-        const grip = smoothstep(35, 95, curMag) * (ac.stall ? 0.15 : 1.0);
-        _vBody.x *= Math.exp(-4.2 * grip * dt);
-        const newSpeed = _vBody.length();
-        if (newSpeed > 1e-3 && curMag > 1e-3) {
-          _vBody.multiplyScalar(curMag / newSpeed);
-          ac.vel.copy(_vBody).applyQuaternion(ac.quat).add(_wind);
-        }
-      }
-
-      const sBlend = 1 - Math.exp(-12 * dt);
-      ac.elevator += (clamp(input.pitch, -1, 1) * 0.40 - ac.elevator) * sBlend;
-      ac.aileron  += (clamp(input.roll, -1, 1) * 0.34 - ac.aileron) * sBlend;
-      ac.rudder   += (clamp(input.yaw + input.roll * 0.45, -1, 1) * 0.32 - ac.rudder) * sBlend;
-2) {
         _vRel.copy(ac.vel).sub(_wind);
         _vBody.copy(_vRel).applyQuaternion(_invQ);
         const curMag = _vBody.length();
