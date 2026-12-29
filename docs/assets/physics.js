@@ -305,7 +305,7 @@ export function createPhysicsEngine(world, hooks) {
       // Active recovery rotates the nose toward the relative airflow.
       if (ac.stall || aoaSevere > 0.01) {
         const recStrength = ac.stall ? Math.max(0.55, aoaSevere) : aoaSevere;
-        _wDesired.x += Math.sin(alpha) * recStrength * 0.72;
+        _wDesired.x += Math.sin(alpha) * recStrength * 1.15;
         director.pitch += (flightPathPitch - director.pitch) * (1 - Math.exp(-6.0 * dt));
       }
 
@@ -379,7 +379,7 @@ export function createPhysicsEngine(world, hooks) {
       const rollRateHat  = ac.angVel.z * span / (2 * speedForRates);
 
       // sin(alpha) remains continuous across the +/-180-degree wrap.
-      const stallRecoverBias = stallBlend * Math.sin(alpha) * 0.14;
+      const stallRecoverBias = stallBlend * Math.sin(alpha) * 0.28;
       const pitchMomentCoeff = (-0.58 * ac.elevator * elevEff)
         + (0.62 * Math.sin(alpha) + stallRecoverBias - 8.5 * pitchRateHat) * stabilityEff;
       const yawMomentCoeff   = (-0.18 * ac.rudder   + 0.55 * beta - 3.2 * yawRateHat + ac.aileron * 0.025) * latEff;
