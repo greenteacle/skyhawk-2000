@@ -21,6 +21,16 @@ The aircraft mass, reference wing area, mean chord, span, length, and twin-engin
 - Quaternion attitude integration remains separate from Three.js rendering.
 - Instructor mode modifies pilot commands; it does not replace the underlying force/moment model.
 
+## Stall and control protection
+
+The stall state uses hysteresis to prevent rapid on/off flicker near the threshold. Baseline entry thresholds are 30° AoA in EASY and 25° in SIM, with a 4° exit hysteresis and a flap-deployment bonus. These values are centralized in `STALL_CONFIG` in `assets/physics.js` and are simulator tuning parameters, not aircraft-specific measured limits.
+
+AoA is computed over the full angular range with `atan2`, with a low-speed fade because angle of attack is not meaningful as airspeed approaches zero. Reverse-flow lift fades toward zero near 180°. EASY applies turn/pitch protection and an active recovery command; SIM reduces commands that worsen AoA while preserving stronger pitch authority in the recovery direction.
+
+## Aircraft inertia baseline
+
+The current estimated inertia tensor is pitch **285,000**, yaw **380,000**, and roll **75,000** (model units). These estimates are not verified Su-33 mass-property data.
+
 ## Coordinate convention
 
 The aircraft model follows Three.js right-handed coordinates:
@@ -37,7 +47,14 @@ Landing-gear damper velocities transform `angVel` into world space before comput
 
 ## Validation still required
 
-Before calling this a high-fidelity Su-33 model, calibrate against trustworthy aircraft-specific data and repeatable reference manoeuvres. Required tests include:
+Before calling this a high-fidelity Su-33 model, calibrate against trustworthy aircraft-specific data and repeatable reference manoeuvres. Required browser tests before calibration:
+1. Reset during an active stall: verify the respawn has no residual stall drag or recovery bias.
+2. EASY hard turn at 200–350 kt: verify AoA protection prevents an unintended stall and throttle response remains normal.
+3. Tail-slide and inverted attitudes: inspect AoA continuity through ±90° and ±180°, and verify reverse-flow lift fades.
+4. SIM deep-stall recovery above 35° AoA: command nose-down recovery and verify stall state exits below the hysteresis threshold without flicker.
+5. Flap deployment and EASY/SIM switching during a turn: verify the flap margin changes smoothly and no stale stall state or attitude jump occurs.
+
+Required model calibration tests include:
 - Trimmed level flight across several speeds and altitudes.
 - Takeoff and landing distance / rotation speed.
 - Steady coordinated turns and load-factor response.
