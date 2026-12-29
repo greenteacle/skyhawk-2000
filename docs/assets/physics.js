@@ -1,6 +1,6 @@
 import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.min.js';
 import {
-  GRAV, RHO0, SEA_LEVEL, MAX_ALT, WHEEL_DROP,
+  GRAV, RHO0, SEA_LEVEL, MAX_ALT, WHEEL_DROP, RUNWAY_Y_OFF,
   AIRFRAME_GEOMETRY, AIRFRAME_INERTIA, GEAR_PTS,
   clamp, wrapAngle, smoothstep
 } from './config.js';
@@ -15,6 +15,11 @@ export function createPhysicsEngine(world, hooks) {
   const _fLocal = new THREE.Vector3(), _torque = new THREE.Vector3(), _wind = new THREE.Vector3();
   const _tgtDir = new THREE.Vector3(), _tBody = new THREE.Vector3();
   let simTime = 0;
+
+  function groundHeightAt(x, z) {
+    const h = world.heightAt(x, z);
+    return h + (world.isOnRunway(x, z) ? RUNWAY_Y_OFF : 0);
+  }
 
   function stepPhysics(ac, input, director, dt) {
     simTime += dt;
@@ -87,12 +92,15 @@ export function createPhysicsEngine(world, hooks) {
       waveDrag = 0.018 * Math.exp(-Math.pow((mach - 1.02) / 0.12, 2))
         + (mach > 1.0 ? Math.min(0.013, (mach - 1.0) * 0.008 + 0.005) : 0);
     }
+    const sinA = Math.sin(alpha);
+    const stallPlateDrag = sinA * sinA * 0.92;
     const inducedDrag = (CL * CL) / (Math.PI * 3.2 * 0.82);
     const transonicDrag = waveDrag * (1 + Math.max(0, absAlpha - 8) * 0.012);
     const CD = 0.0145 + transonicDrag + inducedDrag + Math.abs(beta) * 0.32
-      + (ac.stall ? 0.16 : 0) + ac.gearDeploy * 0.025 + ac.flapsDeploy * 0.065 + ac.airbrakeDeploy * 0.10;
+      + stallPlateDrag + (ac.stall ? 0.08 : 0)
+      + ac.gearDeploy * 0.025 + ac.flapsDeploy * 0.065 + ac.airbrakeDeploy * 0.10;
 
-    const terrainH = world.heightAt(ac.pos.x, ac.pos.z);
+    const terrainH = groundHeightAt(ac.pos.x, ac.pos.z);
     const surfaceH = terrainH > SEA_LEVEL ? terrainH : SEA_LEVEL;
     ac.overWater = terrainH <= SEA_LEVEL;
     ac.onRunway = !!world.isOnRunway(ac.pos.x, ac.pos.z);
@@ -131,7 +139,7 @@ export function createPhysicsEngine(world, hooks) {
       for (let i = 0; i < 3; i++) {
         _wLocal.copy(GEAR_PTS[i]); _wLocal.y = -(0.5 + (WHEEL_DROP - 0.5) * ac.gearDeploy);
         _wWorld.copy(_wLocal).applyQuaternion(ac.quat).add(ac.pos);
-        const gh = world.heightAt(_wWorld.x, _wWorld.z), comp = gh - _wWorld.y;
+        const gh = groundHeightAt(_wWorld.x, _wWorld.z), comp = gh - _wWorld.y;
         if (comp > 0) {
           gearContacts++; world.terrainNormal(_wWorld.x, _wWorld.z, _gNorm);
           _tmp.copy(_wLocal).applyQuaternion(ac.quat);
@@ -174,12 +182,6 @@ export function createPhysicsEngine(world, hooks) {
       ac.angVel.y *= Math.exp(-2.5 * dt);
     }
 
-    if (ac.pos.y < surfaceH + 0.85) {
-      if (ac.overWater) { hooks.onCrash('SPLASHED IN WATER', 'Pull up over the ocean!'); return; }
-      if (ac.gearDeploy < 0.55 && ac.vel.length() > 12) { hooks.onCrash('BELLY CRASH', 'Deploy Landing Gear (G) before landing!'); return; }
-      ac.pos.y = surfaceH + 0.85; if (ac.vel.y < 0) ac.vel.y = 0;
-    }
-
     if (ac.onGround && !ac.prevOnGround && !ac.crashed && ac.spawnGrace <= 0) {
       const pitchDeg = curPitch * 57.2957795;
       const rollDeg = curRoll * 57.2957795;
@@ -197,7 +199,18 @@ export function createPhysicsEngine(world, hooks) {
     }
 
     _accel.copy(_force).multiplyScalar(1 / ac.mass);
-    ac.vel.addScaledVector(_accel, dt); ac.pos.addScaledVector(ac.vel, dt);
+    ac.vel.addScaledVector(_accel, dt);
+    ac.pos.addScaledVector(ac.vel, dt);
+
+    const newTerrainH = groundHeightAt(ac.pos.x, ac.pos.z);
+    const newSurfaceH = newTerrainH > SEA_LEVEL ? newTerrainH : SEA_LEVEL;
+    if (ac.pos.y < newSurfaceH + 0.85) {
+      if (newTerrainH <= SEA_LEVEL) { hooks.onCrash('SPLASHED IN WATER', 'Pull up over the ocean!'); return; }
+      if (ac.gearDeploy < 0.55 && ac.vel.length() > 12) { hooks.onCrash('BELLY CRASH', 'Deploy Landing Gear (G) before landing!'); return; }
+      ac.pos.y = newSurfaceH + 0.85;
+      if (ac.vel.y < 0) ac.vel.y = 0;
+    }
+
     ac.vsiFpm = ac.vel.y * 196.8504;
     ac.gForce = clamp((normalForce + gearNormalDotUp) / (ac.mass * GRAV), -4.5, 11.5);
 
@@ -221,33 +234,27 @@ export function createPhysicsEngine(world, hooks) {
         director.heading = curHeading;
         director.pitch = Math.max(0, curPitch);
       } else {
-        // Stick kanan/kiri mengarahkan target heading ke kanan/kiri (lead ±39°)
-        // Begitu dilepas (input.roll = 0), target kembali lurus & sayap otomatis rata!
         const leadYaw = input.roll * 0.68;
         director.heading = wrapAngle(curHeading + leadYaw);
-
-        // Stick atas/bawah mengatur sudut climb/dive target (±73°); saat dilepas sudut ditahan
         director.pitch = clamp(director.pitch + input.pitch * 1.05 * dt, -1.28, 1.28);
 
-        // Proyeksikan arah target ke body frame (+X=kiri, +Y=atas, +Z=depan)
-        const cp = Math.cos(director.pitch);
-        _tgtDir.set(
-          -Math.sin(director.heading) * cp,
-          Math.sin(director.pitch),
-          Math.cos(director.heading) * cp
-        );
+        const flightPathPitch = airspeed > 12 ? Math.asin(clamp(_vDir.y, -1, 1)) : curPitch;
+        const bankBlend = smoothstep(0.2, 0.9, Math.abs(Math.sin(curRoll)));
+        const turnAltAssist = bankBlend * clamp((director.pitch - flightPathPitch) * 0.65, -0.22, 0.30);
+        const effTargetPitch = clamp(director.pitch + turnAltAssist, -1.3, 1.3);
+
+        const cp = Math.cos(effTargetPitch);
+        _tgtDir.set(-Math.sin(director.heading) * cp, Math.sin(effTargetPitch), Math.cos(director.heading) * cp);
         _tBody.copy(_tgtDir).applyQuaternion(_invQ);
 
-        // 1) Bank otomatis sesuai input belok (60° di kecepatan rendah, 76° di kecepatan tinggi)
         const maxBank = 0.95 + (1.32 - 0.95) * smoothstep(55, 130, airspeed);
         const targetBank = input.roll * maxBank;
-        const rollErr = targetBank - curRoll;
-        cmdRoll = clamp(rollErr * 2.6 - ac.angVel.z * 0.48, -1, 1);
+        cmdRoll = clamp((targetBank - curRoll) * 2.6 - ac.angVel.z * 0.48, -1, 1);
 
-        // 2) Pitch otomatis: mengejar target di body frame + kompensasi trim lurus
-        const levelTrimWeight = Math.max(0, Math.cos(curRoll));
-        const bodyPitchErr = Math.atan2(_tBody.y, Math.max(0.2, _tBody.z)) + trimAlphaRad * levelTrimWeight;
-        cmdPitch = clamp(bodyPitchErr * 2.8 + ac.angVel.x * 0.65, -1, 1);
+        const levelPathErr = (director.pitch - flightPathPitch) + (trimAlphaRad - alpha) * 0.35;
+        const bodyPitchErr = Math.atan2(_tBody.y, Math.max(0.2, _tBody.z));
+        const pitchErr = levelPathErr * (1 - bankBlend) + bodyPitchErr * bankBlend;
+        cmdPitch = clamp(pitchErr * 2.8 + ac.angVel.x * 0.72, -1, 1);
 
         // 3) Rudder otomatis terkoordinasi + tetap menghormati tombol Q/E manual
         const bodyYawErr = Math.atan2(-_tBody.x, Math.max(0.25, _tBody.z));
