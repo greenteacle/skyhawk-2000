@@ -1,5 +1,5 @@
 import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.min.js';
-import { IS_TOUCH, clamp, smoothstep } from './config.js';
+import { GRAV, RHO0, IS_TOUCH, clamp, smoothstep } from './config.js';
 import { atmosphere } from './atmosphere.js';
 
 // ============================================================
@@ -9,12 +9,13 @@ function createPixelTex(w, h, draw, clampEdge = false) {
   const c = document.createElement('canvas');
   c.width = w; c.height = h;
   const g = c.getContext('2d');
-  g.imageSmoothingEnabled = false;
+  g.imageSmoothingEnabled = true;
   draw(g, w, h);
   const tex = new THREE.CanvasTexture(c);
-  tex.magFilter = THREE.NearestFilter;
-  tex.minFilter = THREE.NearestFilter;
-  tex.generateMipmaps = false;
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.generateMipmaps = true;
+  tex.anisotropy = IS_TOUCH ? 2 : 4;
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.wrapS = clampEdge ? THREE.ClampToEdgeWrapping : THREE.RepeatWrapping;
   tex.wrapT = clampEdge ? THREE.ClampToEdgeWrapping : THREE.RepeatWrapping;
@@ -193,14 +194,16 @@ function scaleUV(geo, su, sv) {
 }
 
 function mergeNonIndexed(geoms) {
-  const conv = geoms.map(g => g.index ? g.toNonIndexed() : g);
+  const conv = geoms.map(g => { if (!g.attributes.normal) g.computeVertexNormals(); return g.index ? g.toNonIndexed() : g; });
   let total = 0;
   for (const g of conv) total += g.attributes.position.count;
   const pos = new Float32Array(total * 3);
+  const norm = new Float32Array(total * 3);
   const uv = new Float32Array(total * 2);
   let offP = 0, offU = 0;
   for (const g of conv) {
     pos.set(g.attributes.position.array, offP);
+    norm.set(g.attributes.normal.array, offP);
     if (g.attributes.uv) uv.set(g.attributes.uv.array, offU);
     offP += g.attributes.position.array.length;
     offU += g.attributes.position.count * 2;
@@ -208,16 +211,21 @@ function mergeNonIndexed(geoms) {
   }
   const m = new THREE.BufferGeometry();
   m.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  m.setAttribute('normal', new THREE.BufferAttribute(norm, 3));
   m.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
-  m.computeVertexNormals();
   return m;
 }
 
 function extrudeFlat(shape, thickness, yOff) {
-  const g = new THREE.ExtrudeGeometry(shape, { depth: thickness, bevelEnabled: false });
-  g.rotateX(Math.PI / 2);
-  g.translate(0, yOff, 0);
-  return g;
+  const g = new THREE.ExtrudeGeometry(shape, { depth: thickness, bevelEnabled: true, bevelThickness: 0.025, bevelSize: 0.022, bevelSegments: 2 });
+  g.rotateX(Math.PI / 2); g.translate(0, yOff, 0); g.computeVertexNormals(); return g;
+}
+
+function makeWingVaporGeo(side, liftOffset=0, widthScale=1) {
+  const segU=8,segV=10,verts=[],uvs=[],idx=[];
+  for(let iv=0;iv<=segV;iv++)for(let iu=0;iu<=segU;iu++){const v=iv/segV,u=iu/segU,x=side*(0.95+u*5.35*widthScale),z0=3.25-u*4.35,z1=-3.95-u*0.55,z=z0+(z1-z0)*v,y=0.25+liftOffset+Math.sin(v*Math.PI)*(0.42-u*0.16)+v*0.14;verts.push(x,y,z);uvs.push(u,v);}
+  const stride=segU+1;for(let iv=0;iv<segV;iv++)for(let iu=0;iu<segU;iu++){const a=iv*stride+iu,b=a+1,c=a+stride,d=c+1;idx.push(a,c,b,b,c,d);}
+  const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.Float32BufferAttribute(verts,3));g.setAttribute('uv',new THREE.Float32BufferAttribute(uvs,2));g.setIndex(idx);g.computeVertexNormals();return g;
 }
 
 // ============================================================
@@ -228,13 +236,13 @@ export function createAircraftVisuals(scene) {
   scene.add(aircraftGroup);
 
   const tex = buildFlankerTextures();
-  const matHull  = new THREE.MeshStandardMaterial({ map: tex.hullTex, flatShading: true, metalness: 0.22, roughness: 0.78 });
-  const matWing  = new THREE.MeshStandardMaterial({ map: tex.wingTex, flatShading: true, metalness: 0.22, roughness: 0.76 });
-  const matFin   = new THREE.MeshStandardMaterial({ map: tex.finTex, flatShading: true, metalness: 0.20, roughness: 0.78 });
-  const matTrim  = new THREE.MeshStandardMaterial({ map: tex.radomeTex, flatShading: true, metalness: 0.18, roughness: 0.65 });
-  const matDark  = new THREE.MeshStandardMaterial({ map: tex.metalTex, flatShading: true, metalness: 0.55, roughness: 0.55 });
-  const matGlass = new THREE.MeshStandardMaterial({ map: tex.cockpitTex, flatShading: true, metalness: 0.25, roughness: 0.25, transparent: true, opacity: 0.82, side: THREE.DoubleSide });
-  const matTire  = new THREE.MeshStandardMaterial({ color: 0x16191e, flatShading: true, roughness: 0.96 });
+  const matHull  = new THREE.MeshStandardMaterial({ map: tex.hullTex, flatShading: false, metalness: 0.22, roughness: 0.78 });
+  const matWing  = new THREE.MeshStandardMaterial({ map: tex.wingTex, flatShading: false, metalness: 0.22, roughness: 0.76 });
+  const matFin   = new THREE.MeshStandardMaterial({ map: tex.finTex, flatShading: false, metalness: 0.20, roughness: 0.78 });
+  const matTrim  = new THREE.MeshStandardMaterial({ map: tex.radomeTex, flatShading: false, metalness: 0.18, roughness: 0.65 });
+  const matDark  = new THREE.MeshStandardMaterial({ map: tex.metalTex, flatShading: false, metalness: 0.55, roughness: 0.55 });
+  const matGlass = new THREE.MeshStandardMaterial({ map: tex.cockpitTex, flatShading: false, metalness: 0.25, roughness: 0.25, transparent: true, opacity: 0.82, side: THREE.DoubleSide });
+  const matTire  = new THREE.MeshStandardMaterial({ color: 0x16191e, flatShading: false, roughness: 0.96 });
 
   // Fuselage low-poly (segmen rendah = tegas)
   const spine = scaleUV(new THREE.BoxGeometry(1.15, 0.72, 7.6), 0.35, 1.2); spine.translate(0, 0.34, 1.0);
@@ -352,6 +360,16 @@ export function createAircraftVisuals(scene) {
   const abPlumeL = new THREE.Mesh(abConeGeo, abMat); abPlumeL.position.set(1.26, -0.08, -6.5); aircraftGroup.add(abPlumeL);
   const abPlumeR = new THREE.Mesh(abConeGeo, abMat); abPlumeR.position.set(-1.26, -0.08, -6.5); aircraftGroup.add(abPlumeR);
 
+  // Layered over-wing condensation vapor (LERX to trailing edge).
+  const wingVaporUniforms={uTime:{value:0},uAlpha:{value:0}};
+  const wingVaporMat=new THREE.ShaderMaterial({uniforms:wingVaporUniforms,transparent:true,depthWrite:false,side:THREE.DoubleSide,
+    vertexShader:`varying vec2 vUv;void main(){vUv=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}`,
+    fragmentShader:`uniform float uTime;uniform float uAlpha;varying vec2 vUv;void main(){float u=vUv.x,v=vUv.y;float sf=smoothstep(0.0,0.22,u)*smoothstep(1.0,0.35,u);float cf=smoothstep(0.0,0.24,v)*pow(smoothstep(1.0,0.28,v),1.35);float flow=v*9.0-uTime*7.5;float n1=0.55+0.45*sin(u*18.0+sin(flow*0.7)*1.4);float n2=0.60+0.40*sin(flow*1.9+u*27.0);float d=mix(1.0,0.45,u)*sf*cf*mix(0.55,1.0,n1*n2);float a=d*uAlpha;if(a<0.012)discard;gl_FragColor=vec4(mix(vec3(0.86,0.93,1.0),vec3(1.0),d),a);}`});
+  const wingVaporGroup=new THREE.Group();
+  wingVaporGroup.add(new THREE.Mesh(makeWingVaporGeo(1),wingVaporMat),new THREE.Mesh(makeWingVaporGeo(-1),wingVaporMat));
+  wingVaporGroup.add(new THREE.Mesh(makeWingVaporGeo(1,0.22,0.82),wingVaporMat),new THREE.Mesh(makeWingVaporGeo(-1,0.22,0.82),wingVaporMat));
+  wingVaporGroup.renderOrder=8;wingVaporGroup.visible=false;aircraftGroup.add(wingVaporGroup);let wingVaporLevel=0;
+
   // Vapor cone low-poly 10-sisi
   const vaporUniforms = { uTime: { value: 0 }, uAlpha: { value: 0 } };
   const vaporGeo = new THREE.ConeGeometry(7.2, 8.8, 12, 1, true); vaporGeo.rotateX(Math.PI / 2);
@@ -385,39 +403,19 @@ export function createAircraftVisuals(scene) {
     sr.active = true; sr.age = 0; sr.mesh.position.copy(pos); sr.mesh.quaternion.copy(quat); sr.mesh.scale.setScalar(1); sr.mesh.visible = true;
   }
 
-  // Wingtip trails
-  const TRAIL_PTS = 44;
-  function createTrail() {
-    const geo = new THREE.BufferGeometry(); const pos = new Float32Array(TRAIL_PTS * 3);
-    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-    const mat = new THREE.LineBasicMaterial({ color: 0xf4f9ff, transparent: true, opacity: 0.45, depthWrite: false });
-    const line = new THREE.Line(geo, mat); line.frustumCulled = false; scene.add(line);
-    return { line, geo, mat, pos, filled: 0 };
-  }
-  const trailL = createTrail(), trailR = createTrail();
-  function resetTrails(pos) {
-    for (const t of [trailL, trailR]) {
-      for (let i = 0; i < TRAIL_PTS; i++) { t.pos[i*3] = pos.x; t.pos[i*3+1] = pos.y; t.pos[i*3+2] = pos.z; }
-      t.filled = 0; t.geo.attributes.position.needsUpdate = true; t.line.visible = false;
-    }
-  }
-  const _tipL = new THREE.Vector3(), _tipR = new THREE.Vector3(); let trailTimer = 0;
-  function updateTrails(dt, emit, intensity, ac) {
-    trailTimer += dt; if (trailTimer < 0.03) return; trailTimer = 0;
-    if (!emit) {
-      trailL.mat.opacity *= 0.85; trailR.mat.opacity *= 0.85;
-      if (trailL.mat.opacity < 0.03) { trailL.line.visible = trailR.line.visible = false; trailL.filled = trailR.filled = 0; }
-      return;
-    }
-    _tipL.set(7.24, 0.08, -3.55).applyQuaternion(ac.renderQuat).add(ac.renderPos);
-    _tipR.set(-7.24, 0.08, -3.55).applyQuaternion(ac.renderQuat).add(ac.renderPos);
-    for (const [t, p] of [[trailL, _tipL], [trailR, _tipR]]) {
-      if (t.filled === 0) { for (let i = 0; i < TRAIL_PTS; i++) { t.pos[i*3] = p.x; t.pos[i*3+1] = p.y; t.pos[i*3+2] = p.z; } t.filled = 1; }
-      else { t.pos.copyWithin(3, 0, (TRAIL_PTS - 1) * 3); t.pos[0] = p.x; t.pos[1] = p.y; t.pos[2] = p.z; }
-      t.mat.opacity = Math.min(0.68, intensity); t.line.visible = true; t.geo.attributes.position.needsUpdate = true;
-    }
-  }
-
+  // Wide tapered wingtip vortex ribbons.
+  const TRAIL_PTS=36;
+  const ribbonMatL=new THREE.ShaderMaterial({uniforms:{uOpacity:{value:0}},transparent:true,depthWrite:false,side:THREE.DoubleSide,
+    vertexShader:`varying vec2 vUv;void main(){vUv=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}`,
+    fragmentShader:`uniform float uOpacity;varying vec2 vUv;void main(){float a=sin(vUv.x*3.14159265)*smoothstep(0.0,0.06,vUv.y)*pow(1.0-vUv.y,1.5)*uOpacity;if(a<0.01)discard;gl_FragColor=vec4(0.94,0.98,1.0,a);}`});
+  const ribbonMatR=ribbonMatL.clone();
+  function createRibbon(mat){const geo=new THREE.BufferGeometry(),pos=new Float32Array(TRAIL_PTS*6),uv=new Float32Array(TRAIL_PTS*4),idx=new Uint16Array((TRAIL_PTS-1)*6);for(let i=0;i<TRAIL_PTS;i++){const v=i/(TRAIL_PTS-1);uv[i*4]=0;uv[i*4+1]=v;uv[i*4+2]=1;uv[i*4+3]=v;}for(let i=0;i<TRAIL_PTS-1;i++){const a=i*2,b=a+1,c=a+2,d=a+3,o=i*6;idx[o]=a;idx[o+1]=c;idx[o+2]=b;idx[o+3]=b;idx[o+4]=c;idx[o+5]=d;}geo.setAttribute('position',new THREE.BufferAttribute(pos,3));geo.setAttribute('uv',new THREE.BufferAttribute(uv,2));geo.setIndex(new THREE.BufferAttribute(idx,1));const mesh=new THREE.Mesh(geo,mat);mesh.frustumCulled=false;mesh.visible=false;mesh.renderOrder=9;scene.add(mesh);return{mesh,geo,mat,pos,cx:new Float32Array(TRAIL_PTS),cy:new Float32Array(TRAIL_PTS),cz:new Float32Array(TRAIL_PTS),sx:new Float32Array(TRAIL_PTS),sy:new Float32Array(TRAIL_PTS),sz:new Float32Array(TRAIL_PTS),filled:0};}
+  const trailL=createRibbon(ribbonMatL),trailR=createRibbon(ribbonMatR);
+  function resetTrails(pos){for(const t of [trailL,trailR]){for(let i=0;i<TRAIL_PTS;i++){t.cx[i]=pos.x;t.cy[i]=pos.y;t.cz[i]=pos.z;t.sx[i]=1;t.sy[i]=0;t.sz[i]=0;const o=i*6;t.pos[o]=t.pos[o+3]=pos.x;t.pos[o+1]=t.pos[o+4]=pos.y;t.pos[o+2]=t.pos[o+5]=pos.z;}t.filled=0;t.mat.uniforms.uOpacity.value=0;t.geo.attributes.position.needsUpdate=true;t.mesh.visible=false;}wingVaporLevel=0;wingVaporGroup.visible=false;}
+  const _tipL=new THREE.Vector3(),_tipR=new THREE.Vector3(),_sideAxis=new THREE.Vector3();let trailTimer=0;
+  function updateTrails(dt,emit,intensity,ac){trailTimer+=dt;if(trailTimer<0.025)return;trailTimer=0;if(!emit){for(const t of [trailL,trailR]){t.mat.uniforms.uOpacity.value*=0.88;if(t.mat.uniforms.uOpacity.value<0.015){t.mesh.visible=false;t.filled=0;}}return;}
+    _tipL.set(7.24,0.08,-3.45).applyQuaternion(ac.renderQuat).add(ac.renderPos);_tipR.set(-7.24,0.08,-3.45).applyQuaternion(ac.renderQuat).add(ac.renderPos);_sideAxis.set(1,0,0).applyQuaternion(ac.renderQuat).normalize();
+    for(const [t,p] of [[trailL,_tipL],[trailR,_tipR]]){if(t.filled===0){for(let i=0;i<TRAIL_PTS;i++){t.cx[i]=p.x;t.cy[i]=p.y;t.cz[i]=p.z;t.sx[i]=_sideAxis.x;t.sy[i]=_sideAxis.y;t.sz[i]=_sideAxis.z;}t.filled=1;}else{for(const a of [t.cx,t.cy,t.cz,t.sx,t.sy,t.sz])a.copyWithin(1,0,TRAIL_PTS-1);t.cx[0]=p.x;t.cy[0]=p.y;t.cz[0]=p.z;t.sx[0]=_sideAxis.x;t.sy[0]=_sideAxis.y;t.sz[0]=_sideAxis.z;}for(let i=0;i<TRAIL_PTS;i++){const f=i/(TRAIL_PTS-1),w=(0.14+Math.sin(f*Math.PI*0.85)*0.52)*(0.65+intensity*0.7),o=i*6;t.pos[o]=t.cx[i]-t.sx[i]*w;t.pos[o+1]=t.cy[i]-t.sy[i]*w;t.pos[o+2]=t.cz[i]-t.sz[i]*w;t.pos[o+3]=t.cx[i]+t.sx[i]*w;t.pos[o+4]=t.cy[i]+t.sy[i]*w;t.pos[o+5]=t.cz[i]+t.sz[i]*w;}t.mat.uniforms.uOpacity.value=Math.min(0.75,intensity);t.mesh.visible=true;t.geo.attributes.position.needsUpdate=true;}}
   // Smoke puffs low-poly kubus/oktohedro retro
   const SMOKE_COUNT = 32;
   const _dummy = new THREE.Object3D();
@@ -473,7 +471,7 @@ export function createAircraftVisuals(scene) {
     gearGroup.visible = true; gearGroup.scale.y = 1; airbrakePivot.rotation.x = 0;
     abUniforms.uTime.value = tNow; abUniforms.uPower.value = 0.25; abUniforms.uAB.value = 0;
     abPlumeL.scale.set(0.75, 0.75, 0.35); abPlumeR.scale.set(0.75, 0.75, 0.35);
-    abPlumeL.visible = abPlumeR.visible = true; vaporCone.visible = false;
+    abPlumeL.visible = abPlumeR.visible = true; vaporCone.visible = false; wingVaporGroup.visible = false; wingVaporLevel = 0;
   }
 
   function updateVisuals(ac, dt, tNow) {
@@ -498,19 +496,22 @@ export function createAircraftVisuals(scene) {
       vaporCone.scale.setScalar(0.95 + 0.12 * Math.sin(tNow * 24));
     }
 
+    const atm=atmosphere(ac.pos.y),airFactor=clamp(atm.rho/RHO0,0.22,1.0),spdMask=smoothstep(50,105,ac.airspeed);
+    const turnRate=Math.hypot(ac.angVel.x,ac.angVel.y),curvG=1+(turnRate*ac.airspeed/GRAV)*0.65,effG=Math.max(ac.gForce,curvG),aoaAbs=Math.abs(ac.alpha*57.2957795);
+    const gVap=smoothstep(2.3,5.4,effG),aoaVap=smoothstep(10,19,aoaAbs);
+    const targetWingVap=(!ac.crashed&&!ac.onGround)?Math.max(gVap,aoaVap*0.85)*spdMask*airFactor*0.78:0;
+    wingVaporLevel+=(targetWingVap-wingVaporLevel)*(1-Math.exp(-(targetWingVap>wingVaporLevel?7.5:4.2)*dt));
+    wingVaporGroup.visible=wingVaporLevel>0.015;if(wingVaporGroup.visible){wingVaporUniforms.uTime.value=tNow;wingVaporUniforms.uAlpha.value=wingVaporLevel;}
+
     for (const sr of shockRings) {
       if (!sr.active) continue; sr.age += dt;
       if (sr.age > 0.9) { sr.active = false; sr.mesh.visible = false; }
       else { const p = sr.age / 0.9; sr.mesh.scale.setScalar(1 + p * 34); sr.mat.opacity = (1 - p) * (1 - p) * 0.65; }
     }
 
-    const trailAtm = atmosphere(ac.pos.y);
-    const gCond = smoothstep(2.6, 5.8, ac.gForce) * smoothstep(65, 125, ac.airspeed);
-    const aoaCond = smoothstep(10, 19, Math.abs(ac.alpha * 57.2958)) * smoothstep(55, 105, ac.airspeed);
-    const coldAir = clamp((263 - trailAtm.T) / 24, 0, 1);
-    const contrail = smoothstep(7200, 10500, ac.pos.y) * coldAir * smoothstep(115, 190, ac.airspeed);
-    const trailStrength = Math.max(gCond * 0.68, aoaCond * 0.52, contrail * 0.58);
-    updateTrails(dt, !ac.crashed && !ac.onGround && trailStrength > 0.055, clamp(trailStrength, 0.08, 0.72), ac);
+    const coldAir=clamp((263-atm.T)/24,0,1),contrail=smoothstep(7200,10500,ac.pos.y)*coldAir*smoothstep(115,190,ac.airspeed);
+    const trailStrength=Math.max(gVap*0.74*spdMask,aoaVap*0.58*spdMask,contrail*0.58);
+    updateTrails(dt,!ac.crashed&&!ac.onGround&&trailStrength>0.05,clamp(trailStrength,0.08,0.78),ac);
     updateSmoke(dt);
   }
 
