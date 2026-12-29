@@ -2,10 +2,20 @@ SKY HAWK 2000 — DEPLOYMENT
 
 The deployable GitHub Pages site is maintained in docs/.
 
-Required files:
+Required files (11 native ES modules plus the page and stylesheet):
 - docs/index.html
 - docs/assets/style.css
 - docs/assets/game.js
+- docs/assets/config.js
+- docs/assets/atmosphere.js
+- docs/assets/world.js
+- docs/assets/scenery.js
+- docs/assets/aircraft-model.js
+- docs/assets/audio.js
+- docs/assets/input.js
+- docs/assets/physics.js
+- docs/assets/camera.js
+- docs/assets/hud.js
 
 GitHub → Settings → Pages:
 - Source: Deploy from a branch
