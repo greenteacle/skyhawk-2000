@@ -13,11 +13,20 @@ docs/
   index.html          # GitHub Pages entry point and startup error fallback
   assets/
     style.css         # cached interface styles
-    game.js           # simulator and terrain generation
+    game.js           # app lifecycle, rendering loop, and orchestration
+    config.js         # aircraft constants, geometry, inertia, and utilities
+    atmosphere.js     # atmospheric model
+    world.js          # terrain, airports, and world state
+    scenery.js        # procedural scenery
+    aircraft-model.js # Su-33 visual model and effects
+    audio.js          # sound and engine audio
+    input.js          # keyboard, touch, and control mapping
+    physics.js        # forces, moments, stall model, and flight controls
+    camera.js         # chase and cockpit camera behavior
+    hud.js            # flight instruments and HUD rendering
 ```
 
-The published page uses the `/docs` folder on `main`. The root `index.html` is a small redirect to that canonical app, preventing the old duplicated simulator from being served accidentally. Keep the JavaScript at
-`docs/assets/game.js`; the page preloads and imports that exact path.
+The published page uses the `/docs` folder on `main`. The root `index.html` is a small redirect to that canonical app, preventing the old duplicated simulator from being served accidentally. Keep all simulator modules in `docs/assets/`; `docs/assets/game.js` is the entry module imported by the page.
 
 Three.js is loaded as a pinned ES module from jsDelivr. A network connection is
 required on first load.
@@ -53,9 +62,17 @@ npx serve docs
 
 | Input | Action |
 | --- | --- |
-| Stick / WASD | Pitch and roll |
+| W / S | Pitch up / down |
+| A / D | Turn and bank assist (EASY) / roll (SIM) |
+| Touch stick | Pitch and turn / roll according to mode |
 | Q / E | Yaw |
 | Space / Shift | Throttle |
 | G / C / V | Gear / flaps / brake |
-| X | Easy / simulation mode |
+| X | Toggle EASY / SIM flight controls |
 | R | Reset |
+
+## Flight-model baseline
+
+- Approximate fighter inertia tensor: pitch **285,000**, yaw **380,000**, roll **75,000** (model units).
+- Stall entry is tracked with hysteresis and flap deployment bonus. The current tunable thresholds are centralized in `STALL_CONFIG` in `docs/assets/physics.js` (EASY 30°, SIM 25°, 4° hysteresis, +4.5° at full flap deployment).
+- These are simulator tuning values, not measured Su-33 flight-test data. See [docs/flight-model.md](docs/flight-model.md) before calibrating.
