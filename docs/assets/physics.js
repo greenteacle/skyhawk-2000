@@ -1,0 +1,303 @@
+import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.min.js';
+import {
+  GRAV, RHO0, SEA_LEVEL, MAX_ALT, WHEEL_DROP,
+  AIRFRAME_GEOMETRY, AIRFRAME_INERTIA, GEAR_PTS,
+  clamp, wrapAngle, smoothstep
+} from './config.js';
+import { atmosphere } from './atmosphere.js';
+
+export function createPhysicsEngine(world, hooks) {
+  const _fwd = new THREE.Vector3(), _up = new THREE.Vector3(), _left = new THREE.Vector3();
+  const _vRel = new THREE.Vector3(), _vBody = new THREE.Vector3(), _invQ = new THREE.Quaternion();
+  const _vDir = new THREE.Vector3(), _liftDir = new THREE.Vector3(), _force = new THREE.Vector3(), _accel = new THREE.Vector3();
+  const _axis = new THREE.Vector3(), _dq = new THREE.Quaternion(), _tmp = new THREE.Vector3();
+  const _wWorld = new THREE.Vector3(), _wLocal = new THREE.Vector3(), _wAngVel = new THREE.Vector3(), _gNorm = new THREE.Vector3();
+  const _fLocal = new THREE.Vector3(), _torque = new THREE.Vector3(), _wind = new THREE.Vector3();
+  let simTime = 0;
+
+  function stepPhysics(ac, input, director, dt) {
+    simTime += dt;
+    if (ac.spawnGrace > 0) ac.spawnGrace = Math.max(0, ac.spawnGrace - dt);
+    ac.prevPos.copy(ac.pos); ac.prevQuat.copy(ac.quat);
+    if (ac.crashed) { ac.vel.multiplyScalar(Math.exp(-5 * dt)); ac.angVel.multiplyScalar(Math.exp(-8 * dt)); return; }
+
+    ac.gearDeploy += ((ac.gear ? 1 : 0) - ac.gearDeploy) * Math.min(1, dt * 3.8);
+    ac.flapsDeploy += ((ac.flapsIdx * 0.5) - ac.flapsDeploy) * Math.min(1, dt * 3.2);
+    ac.airbrakeDeploy += ((ac.airbrake ? 1 : 0) - ac.airbrakeDeploy) * Math.min(1, dt * 6.5);
+
+    const atm = atmosphere(ac.pos.y);
+    const windStr = 2.0 + Math.min(14, ac.pos.y * 0.0016);
+    _wind.set(windStr * 0.7, 0, windStr * 0.35);
+    if (ac.agl < 220 && ac.airspeed > 25) {
+      const gust = (1 - ac.agl / 220) * (ac.easyMode ? 0.45 : 0.85);
+      _wind.x += Math.sin(simTime * 1.9 + ac.pos.z * 0.02) * gust;
+      _wind.y += Math.cos(simTime * 2.7 + ac.pos.x * 0.02) * gust * 0.55;
+    }
+
+    _fwd.set(0, 0, 1).applyQuaternion(ac.quat);
+    _up.set(0, 1, 0).applyQuaternion(ac.quat);
+    _left.set(1, 0, 0).applyQuaternion(ac.quat);
+    _invQ.copy(ac.quat).invert();
+
+    _vRel.copy(ac.vel).sub(_wind);
+    _vBody.copy(_vRel).applyQuaternion(_invQ);
+    const vMag = _vBody.length(), airspeed = Math.max(vMag, 0.1);
+    ac.airspeed = vMag;
+    const mach = vMag / atm.a; ac.mach = mach;
+
+    const alpha = vMag > 2 ? Math.atan2(-_vBody.y, Math.abs(_vBody.z) < 0.8 ? Math.sign(_vBody.z || 1) * 0.8 : _vBody.z) : 0;
+    const beta  = vMag > 2 ? Math.asin(clamp(_vBody.x / airspeed, -1, 1)) : 0;
+    ac.alpha = alpha; ac.beta = beta;
+    const qDyn = 0.5 * atm.rho * airspeed * airspeed;
+
+    let pg = 1.0;
+    if (mach < 0.86) pg = 1 / Math.sqrt(Math.max(0.32, 1 - mach * mach));
+    else if (mach < 1.14) pg = 1.32 - ((mach - 0.86) / 0.28) * 0.26;
+    else pg = Math.max(0.75, 1.06 / Math.sqrt(Math.max(0.65, mach * mach - 1)));
+    pg = clamp(pg, 0.78, 1.36);
+
+    const alphaDeg = alpha * 57.2957795;
+    const stallDeg = (ac.easyMode ? 27 : 21) + ac.flapsDeploy * 4.5;
+    const cl0 = 0.12 + ac.flapsDeploy * 0.58;
+    const clSlope = 0.084 * pg;
+    ac.stall = vMag > 18 && Math.abs(alphaDeg) > stallDeg;
+
+    const aoaBuffet = smoothstep(stallDeg - 7, stallDeg + 2, Math.abs(alphaDeg));
+    const transonicBuffet = smoothstep(0.88, 0.99, mach) * (1 - smoothstep(1.08, 1.2, mach)) * 0.42;
+    const buffetTarget = vMag > 55 ? Math.max(aoaBuffet, transonicBuffet) : 0;
+    ac.buffet += (buffetTarget - ac.buffet) * (1 - Math.exp(-dt * 6));
+
+    const absAlpha = Math.abs(alphaDeg), alphaSign = Math.sign(alphaDeg) || 1;
+    const clPeak = clamp(cl0 + clSlope * stallDeg, 0.25, 2.05);
+    let CL;
+    if (absAlpha <= stallDeg) CL = cl0 + clSlope * alphaDeg;
+    else {
+      const postStall = absAlpha - stallDeg;
+      CL = alphaSign * (0.30 + (clPeak - 0.30) * Math.exp(-postStall * 0.075));
+    }
+    CL = clamp(CL, -1.5, 2.05);
+
+    let waveDrag = 0;
+    if (mach > 0.82) {
+      waveDrag = 0.018 * Math.exp(-Math.pow((mach - 1.02) / 0.12, 2))
+        + (mach > 1.0 ? Math.min(0.013, (mach - 1.0) * 0.008 + 0.005) : 0);
+    }
+    const inducedDrag = (CL * CL) / (Math.PI * 3.2 * 0.82);
+    const transonicDrag = waveDrag * (1 + Math.max(0, absAlpha - 8) * 0.012);
+    const CD = 0.0145 + transonicDrag + inducedDrag + Math.abs(beta) * 0.32
+      + (ac.stall ? 0.16 : 0) + ac.gearDeploy * 0.025 + ac.flapsDeploy * 0.065 + ac.airbrakeDeploy * 0.10;
+
+    const terrainH = world.heightAt(ac.pos.x, ac.pos.z);
+    const surfaceH = terrainH > SEA_LEVEL ? terrainH : SEA_LEVEL;
+    ac.overWater = terrainH <= SEA_LEVEL;
+    ac.onRunway = !!world.isOnRunway(ac.pos.x, ac.pos.z);
+    const agl = Math.max(0, ac.pos.y - surfaceH - WHEEL_DROP * ac.gearDeploy);
+    ac.agl = agl; ac.lowAlt = agl < 55;
+
+    const ge = agl < 16 ? 1 + (1 - agl / 16) * 0.28 : 1;
+    const liftMag = qDyn * ac.wingArea * CL * ge;
+    const dragMag = qDyn * ac.wingArea * CD;
+
+    const spoolRate = ac.throttle > ac.engineSpool ? 1.35 : 2.15;
+    ac.engineSpool += (ac.throttle - ac.engineSpool) * (1 - Math.exp(-spoolRate * dt));
+    const dryFrac = Math.min(ac.engineSpool / 0.80, 1);
+    const abFrac = ac.engineSpool > 0.80 ? (ac.engineSpool - 0.80) / 0.20 : 0;
+    const ramRecovery = clamp(1 + 0.10 * mach - 0.025 * mach * mach, 0.72, 1.12);
+    const thrustMag = (ac.maxDryThrust * dryFrac + (ac.maxABThrust - ac.maxDryThrust) * abFrac)
+      * Math.pow(atm.rho / RHO0, 0.72) * ramRecovery;
+
+    if (vMag > 0.01) _vDir.copy(_vRel).multiplyScalar(1 / vMag); else _vDir.copy(_fwd);
+    _liftDir.copy(_up).sub(_tmp.copy(_vDir).multiplyScalar(_up.dot(_vDir)));
+    if (_liftDir.lengthSq() < 1e-4) _liftDir.copy(_up);
+    _liftDir.normalize();
+
+    _force.set(0, -GRAV * ac.mass, 0);
+    _force.addScaledVector(_liftDir, liftMag);
+    _force.addScaledVector(_vDir, -dragMag);
+    _force.addScaledVector(_left, -qDyn * ac.wingArea * 0.55 * beta);
+    _force.addScaledVector(_fwd, thrustMag);
+    const normalForce = _force.dot(_up) + GRAV * ac.mass * _up.y;
+
+    // Landing gear spring/damper — FIX: angVel dikonversi ke world space sebelum cross product
+    let gearContacts = 0, totalGearNormal = 0, gearNormalDotUp = 0;
+    if (ac.gearDeploy > 0.45 && !ac.overWater) {
+      const kSpring = ac.mass * 16.5, cDamp = ac.mass * 5.6;
+      _wAngVel.copy(ac.angVel).applyQuaternion(ac.quat);
+      for (let i = 0; i < 3; i++) {
+        _wLocal.copy(GEAR_PTS[i]); _wLocal.y = -(0.5 + (WHEEL_DROP - 0.5) * ac.gearDeploy);
+        _wWorld.copy(_wLocal).applyQuaternion(ac.quat).add(ac.pos);
+        const gh = world.heightAt(_wWorld.x, _wWorld.z), comp = gh - _wWorld.y;
+        if (comp > 0) {
+          gearContacts++; world.terrainNormal(_wWorld.x, _wWorld.z, _gNorm);
+          _tmp.copy(_wLocal).applyQuaternion(ac.quat);
+          const rvx = ac.vel.x + (_wAngVel.y * _tmp.z - _wAngVel.z * _tmp.y);
+          const rvy = ac.vel.y + (_wAngVel.z * _tmp.x - _wAngVel.x * _tmp.z);
+          const rvz = ac.vel.z + (_wAngVel.x * _tmp.y - _wAngVel.y * _tmp.x);
+          const vn = rvx * _gNorm.x + rvy * _gNorm.y + rvz * _gNorm.z;
+          const fn = Math.max(0, comp * kSpring - vn * cDamp);
+          _force.addScaledVector(_gNorm, fn);
+          totalGearNormal += fn;
+          gearNormalDotUp += _gNorm.dot(_up) * fn;
+          _fLocal.copy(_gNorm).applyQuaternion(_invQ).multiplyScalar(fn);
+          _torque.crossVectors(_wLocal, _fLocal);
+          ac.angVel.x += (_torque.x / AIRFRAME_INERTIA.pitch) * dt;
+          ac.angVel.z += (_torque.z / AIRFRAME_INERTIA.roll) * dt;
+        }
+      }
+    }
+
+    ac.prevOnGround = ac.onGround; ac.onGround = gearContacts > 0;
+    if (ac.onGround) {
+      const braking = ac.brakeHold || ac.airbrake;
+      const muRoll = ac.onRunway ? (braking ? 0.65 : 0.015) : (braking ? 0.72 : 0.085);
+      const vFwdG = ac.vel.dot(_fwd), vLatG = ac.vel.dot(_left);
+      if (Math.abs(vFwdG) > 0.15) {
+        _force.addScaledVector(_fwd, -Math.sign(vFwdG) * Math.min(Math.abs(vFwdG) * ac.mass * 6, totalGearNormal * muRoll));
+      } else if (ac.throttle < 0.06 && braking) {
+        ac.vel.x *= Math.exp(-8 * dt); ac.vel.z *= Math.exp(-8 * dt);
+      }
+      _force.addScaledVector(_left, -Math.sign(vLatG) * Math.min(Math.abs(vLatG) * ac.mass * 9, totalGearNormal * (ac.onRunway ? 0.95 : 0.55)));
+      const steerCmd = ac.easyMode ? clamp(input.yaw + input.roll * 0.7, -1, 1) : input.yaw;
+      if (Math.abs(vFwdG) > 0.5) {
+        const steerRate = clamp(Math.abs(vFwdG) / 14, 0, 1) * (1 - clamp(Math.abs(vFwdG) / 95, 0, 0.65));
+        const revSign = vFwdG >= 0 ? 1 : -1;
+        ac.angVel.y += (-steerCmd * revSign * steerRate * 1.4 - ac.angVel.y * 3.8) * dt * 3.2;
+      }
+      // Jangan menahan hidung terlalu keras saat pilot sengaja menarik rotasi takeoff
+      const pitchHoldDamp = Math.abs(input.pitch) > 0.1 ? 0.6 : 2.8;
+      ac.angVel.x *= Math.exp(-pitchHoldDamp * dt);
+      ac.angVel.z *= Math.exp(-4.5 * dt);
+      ac.angVel.y *= Math.exp(-2.5 * dt);
+    }
+
+    if (ac.pos.y < surfaceH + 0.85) {
+      if (ac.overWater) { hooks.onCrash('SPLASHED IN WATER', 'Pull up over the ocean!'); return; }
+      if (ac.gearDeploy < 0.55 && ac.vel.length() > 12) { hooks.onCrash('BELLY CRASH', 'Deploy Landing Gear (G) before landing!'); return; }
+      ac.pos.y = surfaceH + 0.85; if (ac.vel.y < 0) ac.vel.y = 0;
+    }
+
+    if (ac.onGround && !ac.prevOnGround && !ac.crashed && ac.spawnGrace <= 0) {
+      const pitchDeg = Math.asin(clamp(_fwd.y, -1, 1)) * 57.2957795;
+      const rollDeg = Math.atan2(_left.y, _up.y) * 57.2957795;
+      const vsiFpm = Math.round(ac.vel.y * 196.8504), absVsi = Math.abs(vsiFpm);
+      if (ac.gearDeploy < 0.6) { hooks.onCrash('GEAR-UP CRASH', 'Press G to lower landing gear'); return; }
+      if (Math.abs(rollDeg) > 25 || pitchDeg < -12 || pitchDeg > 28) { hooks.onCrash('CRASH — BAD ATTITUDE', `Bank ${Math.round(rollDeg)}° · Pitch ${Math.round(pitchDeg)}°`); return; }
+      if (absVsi > 1150) { hooks.onCrash('HARD IMPACT CRASH', `Vertical speed ${vsiFpm} fpm (max ~1100)`); return; }
+      const rwyTag = ac.onRunway ? 'ON RUNWAY' : 'OFF-RUNWAY';
+      const grade = absVsi < 220 ? 'BUTTER LANDING!' : absVsi < 500 ? 'GOOD LANDING' : absVsi < 820 ? 'FIRM LANDING' : 'HARD LANDING';
+      hooks.showBanner(grade, `${vsiFpm} FPM · ${rwyTag} — Hold B / BRK to stop`, absVsi < 550 ? 'good' : '', 3.6);
+      hooks.onTouchdown(absVsi > 700);
+      ac.shake = Math.max(ac.shake, clamp(absVsi / 900, 0.12, 0.6));
+      hooks.onSmoke(ac.pos.x + _left.x * 2.15, ac.pos.y - 1.75, ac.pos.z + _left.z * 2.15, 1.3, false);
+      hooks.onSmoke(ac.pos.x - _left.x * 2.15, ac.pos.y - 1.75, ac.pos.z - _left.z * 2.15, 1.3, false);
+    }
+
+    _accel.copy(_force).multiplyScalar(1 / ac.mass);
+    ac.vel.addScaledVector(_accel, dt); ac.pos.addScaledVector(ac.vel, dt);
+    ac.vsiFpm = ac.vel.y * 196.8504;
+    ac.gForce = clamp((normalForce + gearNormalDotUp) / (ac.mass * GRAV), -4.5, 11.5);
+
+    // Flight control system
+    let cmdPitch = input.pitch, cmdRoll = input.roll, cmdYaw = input.yaw;
+    if (ac.easyMode) {
+      if (ac.onGround) {
+        if (input.pitch < 0) cmdPitch = input.pitch * 0.5;
+        cmdRoll = 0;
+      } else {
+        const gLimit = 7.8;
+        const gMargin = clamp((gLimit - Math.max(0, ac.gForce)) / 1.4, 0.22, 1);
+        cmdPitch *= gMargin;
+        cmdYaw = clamp(input.yaw - beta * 0.55, -1, 1);
+
+        // FIX: Proteksi AoA hanya membatasi pitch saat mendekati stall (20°–29°), bukan di 1°!
+        if (absAlpha > 18) {
+          const protect = smoothstep(20, 29, absAlpha);
+          const maxUp = 1.0 - protect * 1.38;
+          const maxDn = -1.0 + protect * 1.38;
+          if (alphaDeg > 0) cmdPitch = Math.min(cmdPitch, maxUp);
+          else cmdPitch = Math.max(cmdPitch, maxDn);
+          cmdRoll *= 1 - protect * 0.20;
+        }
+      }
+    }
+
+    const machControl = mach < 0.82 ? 1 : mach < 1.15 ? 1 - smoothstep(0.82, 1.15, mach) * 0.18 : 0.82;
+    const surfaceRate = ac.easyMode ? 6.5 : 5.0;
+    const surfaceBlend = 1 - Math.exp(-surfaceRate * dt);
+    const controlEffectiveness = machControl * (1 - smoothstep(stallDeg - 1, stallDeg + 15, absAlpha) * 0.55);
+
+    // Auto-trim lembut di Easy Mode supaya hidung tidak terus turun saat stick dilepas
+    const levelCL = (ac.mass * GRAV) / Math.max(qDyn * ac.wingArea * ge, 1);
+    const trimAlphaRad = (ac.easyMode && !ac.onGround && airspeed > 55)
+      ? clamp(((levelCL - cl0) / Math.max(clSlope, 0.02)) * 0.01745329, -0.04, 0.22)
+      : 0;
+    const alphaErr = alpha - trimAlphaRad;
+
+    ac.elevator += (cmdPitch * 0.40 - ac.elevator) * surfaceBlend;
+    ac.aileron  += (cmdRoll  * 0.34 - ac.aileron)  * surfaceBlend;
+    ac.rudder   += (cmdYaw   * 0.32 - ac.rudder)   * surfaceBlend;
+
+    const inertiaPitch = AIRFRAME_INERTIA.pitch;
+    const inertiaYaw   = AIRFRAME_INERTIA.yaw;
+    const inertiaRoll  = AIRFRAME_INERTIA.roll;
+    const span = AIRFRAME_GEOMETRY.span;
+
+    const speedForRates = Math.max(airspeed, 35);
+    const pitchRateHat = ac.angVel.x * ac.chord / (2 * speedForRates);
+    const yawRateHat   = ac.angVel.y * span / (2 * speedForRates);
+    const rollRateHat  = ac.angVel.z * span / (2 * speedForRates);
+
+    // x=pitch (+hidung turun), y=yaw (+kiri), z=roll (+kanan); adverse yaw bertanda +aileron
+    const pitchMomentCoeff = (-0.78 * ac.elevator + 0.28 * alphaErr - 8.0 * pitchRateHat) * controlEffectiveness;
+    const yawMomentCoeff   = (-0.18 * ac.rudder   + 0.55 * beta     - 3.2 * yawRateHat + ac.aileron * 0.025) * controlEffectiveness;
+    const rollMomentCoeff  = ( 0.16 * ac.aileron  + 0.08 * beta     - 0.44 * rollRateHat) * controlEffectiveness;
+
+    const pitchMoment = qDyn * ac.wingArea * ac.chord * pitchMomentCoeff;
+    const yawMoment   = qDyn * ac.wingArea * span     * yawMomentCoeff;
+    const rollMoment  = qDyn * ac.wingArea * span     * rollMomentCoeff;
+
+    const p = ac.angVel.x, q = ac.angVel.y, r = ac.angVel.z;
+    ac.angVel.x += (pitchMoment - (inertiaRoll - inertiaYaw) * q * r) / inertiaPitch * dt;
+    ac.angVel.y += (yawMoment   - (inertiaPitch - inertiaRoll) * r * p) / inertiaYaw * dt;
+    ac.angVel.z += (rollMoment  - (inertiaYaw - inertiaPitch) * p * q) / inertiaRoll * dt;
+
+    ac.angVel.x = clamp(ac.angVel.x, -2.8, 2.8);
+    ac.angVel.y = clamp(ac.angVel.y, -1.9, 1.9);
+    ac.angVel.z = clamp(ac.angVel.z, -4.4, 4.4);
+    const wMag = ac.angVel.length();
+    if (wMag > 1e-6) {
+      _axis.copy(ac.angVel).divideScalar(wMag);
+      _dq.setFromAxisAngle(_axis, wMag * dt);
+      ac.quat.multiply(_dq).normalize();
+    }
+    if (ac.pos.y > MAX_ALT) { ac.pos.y = MAX_ALT; if (ac.vel.y > 0) ac.vel.y = 0; }
+
+    // FIX: Director HUD ikut mengikuti arah pesawat secara halus
+    if (ac.easyMode && !ac.onGround && airspeed > 15) {
+      const fHeading = Math.atan2(-_fwd.x, _fwd.z);
+      const fPitch = Math.asin(clamp(_fwd.y, -1, 1));
+      const dBlend = 1 - Math.exp(-4.0 * dt);
+      director.heading += wrapAngle(fHeading - director.heading) * dBlend;
+      director.pitch += (fPitch - director.pitch) * dBlend;
+    }
+
+    if (mach >= 1.0 && !ac.soundBroken) {
+      ac.soundBroken = true; ac.shake = Math.max(ac.shake, 0.55);
+      hooks.onSonicBoom(ac.pos, ac.quat, mach);
+    } else if (mach < 0.93) ac.soundBroken = false;
+
+    if (ac.stall && !ac.onGround) ac.shake = Math.max(ac.shake, ac.easyMode ? 0.025 : 0.09);
+    if (ac.buffet > 0.08 && !ac.onGround) ac.shake = Math.max(ac.shake, ac.buffet * (ac.easyMode ? 0.035 : 0.055));
+    if (mach > 0.94 && mach < 1.06) ac.shake = Math.max(ac.shake, 0.13);
+    ac.shake *= Math.exp(-4.5 * dt);
+
+    ac.smokeTimer -= dt;
+    if (ac.onGround && (ac.brakeHold || ac.airbrake) && vMag > 18 && ac.smokeTimer <= 0) {
+      ac.smokeTimer = 0.08;
+      hooks.onSmoke(ac.pos.x + _left.x * 2.15, ac.pos.y - 1.75, ac.pos.z + _left.z * 2.15, 0.85, false);
+      hooks.onSmoke(ac.pos.x - _left.x * 2.15, ac.pos.y - 1.75, ac.pos.z - _left.z * 2.15, 0.85, false);
+    }
+  }
+
+  return { stepPhysics, getSimTime: () => simTime };
+}

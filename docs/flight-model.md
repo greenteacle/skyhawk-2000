@@ -23,12 +23,17 @@ The aircraft mass, reference wing area, mean chord, span, length, and twin-engin
 
 ## Coordinate convention
 
-The aircraft model uses local +Z as forward, +Y as up, and +X as right. The rotational state is stored in local/body axes:
-- X angular rate: pitch (positive rotates the nose down).
-- Y angular rate: yaw.
-- Z angular rate: roll.
+The aircraft model follows Three.js right-handed coordinates:
+- Local `+Z` is forward (nose).
+- Local `+Y` is up (canopy).
+- Local `+X` is left (port wing, red navigation light).
 
-The quaternion is updated with a local/body incremental rotation. Any future physics changes must preserve this convention or convert explicitly.
+The rotational state `angVel` is stored in local/body axes:
+- X angular rate: pitch (positive rotates the nose down).
+- Y angular rate: yaw (positive rotates the nose left).
+- Z angular rate: roll (positive rolls right).
+
+Landing-gear damper velocities transform `angVel` into world space before computing the lever-arm cross product `ω_world × r_world`.
 
 ## Validation still required
 
