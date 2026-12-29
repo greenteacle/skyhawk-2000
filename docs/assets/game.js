@@ -190,6 +190,7 @@ function setGameplayUI(show) {
 function resetAircraft(minimalInit = false) {
   const apt = world.getAirports()[0];
   ac.crashed = false; ac.stall = false; ac.lowAlt = false; ac.shake = 0; ac.buffet = 0; ac.soundBroken = false;
+  physics.resetState();
   ac.angVel.set(0, 0, 0); ac.quat.identity(); ac.prevQuat.identity(); ac.renderQuat.identity();
   ac.elevator = ac.aileron = ac.rudder = 0;
   ac.engineSpool = gameState === 'menu' ? 0.15 : (ac.spawnMode === 'air' ? 0.68 : 0);
@@ -236,7 +237,8 @@ function openMenu() {
   ac.quat.identity(); ac.prevQuat.identity(); ac.renderQuat.identity();
   ac.vel.set(0, 0, 0); ac.angVel.set(0, 0, 0);
   ac.gear = true; ac.gearDeploy = 1; ac.flapsIdx = 1; ac.flapsDeploy = 0.5;
-  ac.throttle = 0.15; ac.crashed = false;
+  ac.throttle = 0.15; ac.crashed = false; ac.stall = false; ac.buffet = 0;
+  physics.resetState();
   visuals.resetTrails(ac.pos); syncMenuButtons(); menuEl.classList.remove('hidden');
 }
 function generateNewWorld(stayInMenu = false) {
